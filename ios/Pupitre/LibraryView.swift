@@ -124,6 +124,20 @@ struct LibraryView: View {
                             }
                             .listSectionSpacing(14)
                         }
+                    } else if query.isEmpty, isHistory, showsMostPlayed {
+                        // Déjà triés du plus joué au moins joué : on coupe la liste par paliers.
+                        Text(countLabel)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .listRowBackground(Color.clear)
+                        ForEach(Self.playTiers, id: \.title) { tier in
+                            let songs = filtered.filter { tier.range.contains(library.playCounts[$0.url] ?? 0) }
+                            if !songs.isEmpty {
+                                Section(tier.title) {
+                                    ForEach(songs) { row($0) }
+                                        .onDelete { offsets in deleteRows(offsets.map { songs[$0] }) }
+                                }
+                            }
+                        }
                     } else if query.isEmpty, isHistory, !showsMostPlayed {
                         // Les morceaux ouverts avant que l'app note les dates n'ont pas de place dans l'ordre : à part.
                         let dated = filtered.filter { library.playedAt[$0.url] != nil }
@@ -504,6 +518,12 @@ struct LibraryView: View {
     }
 
     private static let letters = (65...90).map { String(UnicodeScalar($0)) } + ["#"]
+    private static let playTiers: [(title: String, range: ClosedRange<Int>)] = [
+        ("Plus de 100 fois", 100...Int.max),
+        ("Plus de 50 fois", 50...99),
+        ("Plus de 10 fois", 10...49),
+        ("Moins de 10 fois", 0...9),
+    ]
 
     /// Grosses lettres à droite : toucher ou glisser le doigt va au premier titre de la lettre.
     private func alphabetBar(_ proxy: ScrollViewProxy) -> some View {
