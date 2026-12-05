@@ -131,11 +131,20 @@ struct LibraryView: View {
                         }
                     } else if query.isEmpty, isHistory {
                         // Les morceaux ouverts avant que l'app note les dates n'ont pas de place dans l'ordre : à part.
-                        let dated = filtered.filter { library.playedAt[$0.url] != nil }
                         let undated = filtered.filter { library.playedAt[$0.url] == nil }
-                        Section(countLabel) {
-                            ForEach(dated) { row($0) }
-                                .onDelete { offsets in deleteRows(offsets.map { dated[$0] }) }
+                        Text(countLabel)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .listRowBackground(Color.clear)
+                        // Une section par jour, dans l'ordre déjà trié du plus récent au plus ancien.
+                        ForEach(historyDays, id: \.day) { group in
+                            Section {
+                                ForEach(group.songs) { row($0) }
+                                    .onDelete { offsets in deleteRows(offsets.map { group.songs[$0] }) }
+                            } header: {
+                                Text(Self.dayTitle(group.day))
+                                    .font(.headline).foregroundStyle(Palette.chord)
+                                    .textCase(nil)
+                            }
                         }
                         if !undated.isEmpty {
                             Section("Sans date (ouverts avant le suivi)") {
@@ -509,6 +518,23 @@ struct LibraryView: View {
     }
 
     private static let letters = (65...90).map { String(UnicodeScalar($0)) } + ["#"]
+    /// Morceaux datés de l'historique, regroupés par jour sans changer leur ordre.
+    private var historyDays: [(day: Date, songs: [Song])] {
+        var groups: [(day: Date, songs: [Song])] = []
+        for song in filtered {
+            guard let date = library.playedAt[song.url] else { continue }
+            let day = Calendar.current.startOfDay(for: date)
+            if groups.last?.day == day { groups[groups.count - 1].songs.append(song) } else { groups.append((day, [song])) }
+        }
+        return groups
+    }
+
+    private static func dayTitle(_ day: Date) -> String {
+        if Calendar.current.isDateInToday(day) { return "Aujourd'hui" }
+        if Calendar.current.isDateInYesterday(day) { return "Hier" }
+        return day.formatted(.dateTime.weekday(.wide).day().month(.wide)).capitalized(with: Locale(identifier: "fr_FR"))
+    }
+
     private static let playTiers: [(title: String, range: ClosedRange<Int>)] = [
         ("Plus de 100 fois", 100...Int.max),
         ("Plus de 50 fois", 50...99),
