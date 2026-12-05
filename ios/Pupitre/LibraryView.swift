@@ -124,6 +124,20 @@ struct LibraryView: View {
                             }
                             .listSectionSpacing(14)
                         }
+                    } else if query.isEmpty, isHistory, !showsMostPlayed {
+                        // Les morceaux ouverts avant que l'app note les dates n'ont pas de place dans l'ordre : à part.
+                        let dated = filtered.filter { library.playedAt[$0.url] != nil }
+                        let undated = filtered.filter { library.playedAt[$0.url] == nil }
+                        Section(countLabel) {
+                            ForEach(dated) { row($0) }
+                                .onDelete { offsets in deleteRows(offsets.map { dated[$0] }) }
+                        }
+                        if !undated.isEmpty {
+                            Section("Sans date (ouverts avant le suivi)") {
+                                ForEach(undated) { row($0) }
+                                    .onDelete { offsets in deleteRows(offsets.map { undated[$0] }) }
+                            }
+                        }
                     } else {
                         Section(countLabel) {
                             ForEach(filtered) { row($0) }
@@ -690,10 +704,9 @@ struct LibraryView: View {
                         .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                 } else if isHistory, query.isEmpty {
                     if let date = library.playedAt[song.url] {
-                        Text(date, format: .relative(presentation: .named))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    } else {
-                        Text("date inconnue").font(.subheadline).foregroundStyle(.secondary)
+                        // « 04/12 21:30 » : date courte et heure.
+                        Text(date, format: .dateTime.day(.twoDigits).month(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+                            .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
                 if loadingURL == song.url || offline.currentURL == song.url {
