@@ -29,7 +29,6 @@ struct LibraryView: View {
     @State private var areFavoritesOpen = false
     @State private var isChoosingPlaylist = false
     @State private var isSearchPresented = false
-    @State private var showsMostPlayed = false
     @State private var isManagingConcerts = false
     @State private var opensBackup = false
     @State private var pendingSong: Song?
@@ -41,9 +40,11 @@ struct LibraryView: View {
     @AppStorage("playlists.favorites") private var savedFavorites = ""
 
     private var isHistory: Bool { playlist?.isHistory == true }
+    private var isMostPlayed: Bool { playlist?.name == Library.mostPlayedName }
     /// L'historique, « À travailler » et « Mes favoris » se relisent à chaque fois : ils changent pendant qu'on joue.
     private var current: Playlist? {
-        if isHistory { return showsMostPlayed ? library.mostPlayed : library.history }
+        if isHistory { return library.history }
+        if isMostPlayed { return library.mostPlayed }
         if playlist?.name == WorkList.name { return workList.playlist(in: library) }
         if playlist?.name == Favorites.name { return favoriteSongs.playlist(in: library) }
         return playlist
@@ -62,7 +63,7 @@ struct LibraryView: View {
     private var showsAlphabet: Bool { query.isEmpty && !filtered.isEmpty && isAlphabetical }
 
     private var allPlaylists: [Playlist] {
-        [library.history, workList.playlist(in: library), favoriteSongs.playlist(in: library)] + concertPlaylists
+        [library.history, library.mostPlayed, workList.playlist(in: library), favoriteSongs.playlist(in: library)] + concertPlaylists
             + library.playlists + library.decadePlaylists + library.languagePlaylists
     }
 
@@ -89,16 +90,6 @@ struct LibraryView: View {
                 if query.isEmpty, !library.songs.isEmpty {
                     favoritesSection
                 }
-                if query.isEmpty, isHistory {
-                    Picker("Historique", selection: $showsMostPlayed) {
-                        Text("Récents").tag(false)
-                        Text("Les plus joués").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .controlSize(.extraLarge)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                }
                 if query.isEmpty {
                     offlineSection
                 }
@@ -124,7 +115,7 @@ struct LibraryView: View {
                             }
                             .listSectionSpacing(14)
                         }
-                    } else if query.isEmpty, isHistory, showsMostPlayed {
+                    } else if query.isEmpty, isMostPlayed {
                         // Déjà triés du plus joué au moins joué : on coupe la liste par paliers.
                         Text(countLabel)
                             .font(.subheadline).foregroundStyle(.secondary)
@@ -138,7 +129,7 @@ struct LibraryView: View {
                                 }
                             }
                         }
-                    } else if query.isEmpty, isHistory, !showsMostPlayed {
+                    } else if query.isEmpty, isHistory {
                         // Les morceaux ouverts avant que l'app note les dates n'ont pas de place dans l'ordre : à part.
                         let dated = filtered.filter { library.playedAt[$0.url] != nil }
                         let undated = filtered.filter { library.playedAt[$0.url] == nil }
@@ -185,7 +176,7 @@ struct LibraryView: View {
             }
             }
             .overlay {
-                if isHistory, showsMostPlayed, scope.isEmpty, query.isEmpty {
+                if isMostPlayed, scope.isEmpty, query.isEmpty {
                     ContentUnavailableView("Rien de compté pour l'instant",
                                            systemImage: "chart.bar",
                                            description: Text("Les écoutes sont comptées depuis cette version : un morceau compte quand il reste ouvert plus de 10 secondes."))
@@ -599,9 +590,13 @@ struct LibraryView: View {
                 } label: {
                     chooserLabel("Toutes les tabs", count: library.songs.count, selected: playlist == nil)
                 }
-                fixedSection(workList.playlist(in: library), icon: WorkList.icon)
-                fixedSection(favoriteSongs.playlist(in: library), icon: Favorites.icon)
-                chooserSection("Déjà joués", [library.history])
+                // Listes tenues par l'app, à part des playlists venues d'Ultimate Guitar.
+                Section("Mes listes") {
+                    fixedRow(workList.playlist(in: library), icon: WorkList.icon)
+                    fixedRow(favoriteSongs.playlist(in: library), icon: Favorites.icon)
+                    chooserRow(library.history, icon: "clock")
+                    chooserRow(library.mostPlayed, icon: "chart.bar")
+                }
                 Section("Concerts") {
                     ForEach(concertPlaylists) { chooserRow($0) }
                     Button {
@@ -653,14 +648,12 @@ struct LibraryView: View {
         }
     }
 
-    /// Liste tenue par l'app (« À travailler », « Mes favoris ») : sa propre section, sans étoile de playlist favorite.
-    private func fixedSection(_ item: Playlist, icon: String) -> some View {
-        Section(item.name) {
-            Button {
-                select(item)
-            } label: {
-                chooserLabel(item.name, icon: icon, count: item.ids.count, selected: playlist?.name == item.name)
-            }
+    /// Liste tenue par l'app (« À travailler », « Mes favoris ») : sans étoile de playlist favorite.
+    private func fixedRow(_ item: Playlist, icon: String) -> some View {
+        Button {
+            select(item)
+        } label: {
+            chooserLabel(item.name, icon: icon, count: item.ids.count, selected: playlist?.name == item.name)
         }
     }
 
@@ -678,12 +671,12 @@ struct LibraryView: View {
         }
     }
 
-    private func chooserRow(_ item: Playlist) -> some View {
+    private func chooserRow(_ item: Playlist, icon: String? = nil) -> some View {
         HStack(spacing: 0) {
             Button {
                 select(item)
             } label: {
-                chooserLabel(item.name, count: item.ids.count, selected: playlist?.name == item.name)
+                chooserLabel(item.name, icon: icon, count: item.ids.count, selected: playlist?.name == item.name)
             }
             Button {
                 toggleFavorite(item.name)
@@ -719,7 +712,7 @@ struct LibraryView: View {
             HStack {
                 labels(title: song.title, artist: song.artist)
                 Spacer()
-                if isHistory, showsMostPlayed, query.isEmpty {
+                if isMostPlayed, query.isEmpty {
                     Text("\(library.playCounts[song.url] ?? 0) ×")
                         .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                 } else if isHistory, query.isEmpty {
