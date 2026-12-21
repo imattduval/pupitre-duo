@@ -60,7 +60,15 @@ struct LibraryView: View {
     /// Les listes sont triées par titre, sauf celles qui ont leur ordre : historique, plus joués, concerts.
     private var isAlphabetical: Bool { !(current?.keepsOrder ?? false) }
 
-    private var showsAlphabet: Bool { query.isEmpty && !filtered.isEmpty && isAlphabetical }
+    /// Cachées pendant la recherche : le champ du haut les décalerait, et on tape plutôt qu'on saute à une lettre.
+    private var showsAlphabet: Bool { query.isEmpty && !isSearchPresented && !filtered.isEmpty && isAlphabetical }
+
+    /// Recherche ouverte : une liste neuve à chaque frappe et à chaque résultat UG, donc toujours lue depuis le haut.
+    /// Champ encore vide : même liste, pour qu'ouvrir puis annuler la recherche garde la position.
+    private var listID: String {
+        let name = current?.name ?? ""
+        return isSearchPresented && !query.isEmpty ? "\(name)|recherche|\(query)|\(isSearching)" : name
+    }
 
     private var allPlaylists: [Playlist] {
         [library.history, library.mostPlayed, workList.playlist(in: library), favoriteSongs.playlist(in: library)] + concertPlaylists
@@ -172,8 +180,11 @@ struct LibraryView: View {
                     }
                 }
             }
-            // Nouvelle playlist : liste reconstruite d'un coup, plus rapide que comparer 995 lignes une à une.
-            .id(current?.name ?? "")
+            // Nouvelle playlist ou nouvelle recherche : liste reconstruite d'un coup, plus rapide que comparer 995 lignes une à une,
+            // et elle repart d'en haut au lieu de garder la position d'avant (résultats vus à partir du milieu).
+            .id(listID)
+            // Les dernières lignes remontent au-dessus du gros bouton « Rechercher ».
+            .contentMargins(.bottom, isSearchPresented ? 0 : 84, for: .scrollContent)
             // Largeur fixe : la liste ne bouge pas quand les lettres s'effacent.
             .padding(.trailing, 46)
             .overlay(alignment: .trailing) {
@@ -183,6 +194,10 @@ struct LibraryView: View {
                     // Le clavier passe par-dessus : les lettres gardent leur taille et leur place.
                     .ignoresSafeArea(.keyboard)
             }
+            }
+            // Champ en haut, seulement pendant la recherche : rien à toucher près de la barre d'accueil (Siri).
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isSearchPresented { searchField }
             }
             .overlay {
                 if isMostPlayed, scope.isEmpty, query.isEmpty {
@@ -204,14 +219,14 @@ struct LibraryView: View {
                 } else if library.songs.isEmpty && !searched && !isSearching {
                     ContentUnavailableView("Cherche un morceau",
                                            systemImage: "music.note.list",
-                                           description: Text("Touche la loupe, écris un titre ou un artiste, puis valide."))
+                                           description: Text("Touche « Rechercher » en bas, écris un titre ou un artiste, puis valide."))
                 }
             }
-            .searchable(text: $query, isPresented: $isSearchPresented, prompt: "Titre ou artiste")
-            .searchFocused($isSearchFocused)
-            // Garde la barre du haut pendant la recherche, sinon tout remonte d'un coup.
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
-            .onSubmit(of: .search) { Task { await search() } }
+            // Champ vidé puis clavier fermé (touche Rechercher) : retour à la liste, comme « Annuler ».
+            // Pas pendant le chargement d'un morceau touché : c'est lui qui a fermé le clavier.
+            .onChange(of: isSearchFocused) { wasFocused, isFocused in
+                if wasFocused, !isFocused, query.isEmpty, isSearchPresented, loadingURL == nil { closeSearch() }
+            }
             .task(id: query) {
                 // Cherche seul dès que la frappe s'arrête.
                 guard query.count >= 3 else {
@@ -236,36 +251,38 @@ struct LibraryView: View {
                     }
                 }
             }
+            // Empilés pour ne jamais se recouvrir : message, retour à la tab, puis le gros bouton tout en bas.
             .overlay(alignment: .bottom) {
-                if searchOrigin != nil, query.isEmpty {
-                    Button(action: returnToSong) {
-                        Label("Annuler – revenir à la tab", systemImage: "arrow.uturn.backward")
-                            .font(.headline)
-                            .padding(.horizontal, 20)
-                            .frame(minHeight: 52)
-                            .background(Palette.button, in: .capsule)
-                            .foregroundStyle(.black)
-                            .contentShape(.capsule)
+                VStack(spacing: 12) {
+                    if let message {
+                        Text(message)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(.black, in: .rect(cornerRadius: 12))
                     }
-                    .padding(.bottom, 12)
-                    .transition(.opacity)
-                    .task {
-                        try? await Task.sleep(for: .seconds(5))
-                        if !Task.isCancelled {
-                            withAnimation(.easeOut(duration: 0.8)) { searchOrigin = nil }
+                    if searchOrigin != nil, query.isEmpty {
+                        Button(action: returnToSong) {
+                            Label("Annuler – revenir à la tab", systemImage: "arrow.uturn.backward")
+                                .font(.headline)
+                                .padding(.horizontal, 20)
+                                .frame(minHeight: 52)
+                                .background(Palette.button, in: .capsule)
+                                .foregroundStyle(.black)
+                                .contentShape(.capsule)
+                        }
+                        .transition(.opacity)
+                        .task {
+                            try? await Task.sleep(for: .seconds(5))
+                            if !Task.isCancelled {
+                                withAnimation(.easeOut(duration: 0.8)) { searchOrigin = nil }
+                            }
                         }
                     }
+                    if !isSearchPresented { searchButton }
                 }
-            }
-            // Fondu aussi quand la frappe commence.
-            .animation(.easeOut(duration: 0.3), value: query.isEmpty)
-            .overlay(alignment: .bottom) {
-                if let message {
-                    Text(message)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(.black, in: .rect(cornerRadius: 12))
-                        .padding(.bottom, 24)
-                }
+                // Au-dessus de la barre d'accueil, jamais au ras du bord.
+                .padding(.bottom, 12)
+                // Fondu aussi quand la frappe commence ; limité à ces boutons pour ne pas fondre la liste reconstruite.
+                .animation(.easeOut(duration: 0.3), value: query.isEmpty)
             }
         }
         .environment(loader)
@@ -578,15 +595,75 @@ struct LibraryView: View {
     }
 
     private func openSearch(from song: Song? = nil) {
+        let fromPlayer = playing != nil
         playing = nil
         searchOrigin = song
         query = ""
         isSearchPresented = true
         Task {
-            // Le clavier ne s'ouvre qu'une fois le lecteur refermé.
-            try? await Task.sleep(for: .seconds(0.6))
+            // Le clavier ne s'ouvre qu'une fois le lecteur refermé ; depuis la liste, dès que le champ est posé.
+            try? await Task.sleep(for: .seconds(fromPlayer ? 0.6 : 0.1))
             isSearchFocused = true
         }
+    }
+
+    private func closeSearch() {
+        query = ""
+        isSearchFocused = false
+        isSearchPresented = false
+    }
+
+    /// Gros bouton jaune en bas, toujours là hors recherche : la petite barre système se ratait.
+    private var searchButton: some View {
+        Button { openSearch() } label: {
+            Label("Rechercher", systemImage: "magnifyingglass")
+                .font(.title3.bold())
+                .frame(maxWidth: .infinity, minHeight: 64)
+                .background(Palette.button, in: .capsule)
+                .foregroundStyle(.black)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        // Deux tiers de l'écran, centré : loin de la colonne de lettres à droite.
+        .containerRelativeFrame(.horizontal) { width, _ in width * 2 / 3 }
+    }
+
+    /// Le champ de recherche, posé sous la barre du haut pendant la recherche.
+    private var searchField: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Titre ou artiste", text: $query)
+                    .focused($isSearchFocused)
+                    .submitLabel(.search)
+                    .textInputAutocapitalization(.never)
+                    .onSubmit { Task { await search() } }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 40, height: 48)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Effacer la recherche")
+                }
+            }
+            .font(.title3)
+            .padding(.leading, 14)
+            .padding(.trailing, query.isEmpty ? 14 : 4)
+            .frame(minHeight: 52)
+            .background(Palette.panel, in: .capsule)
+            Button("Annuler", action: closeSearch)
+                .font(.headline)
+                .foregroundStyle(Palette.chord)
+                .frame(minHeight: 52)
+                .contentShape(.rect)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        // Fond plein jusqu'en haut de l'écran : les lignes ne transparaissent ni sous le champ ni sous le titre.
+        .background(Palette.background)
     }
 
     /// Annule un clic par erreur sur la recherche : le morceau rouvre au même endroit.

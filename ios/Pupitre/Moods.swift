@@ -76,6 +76,17 @@ import Observation
         }
     }
 
+    /// Qui chante le morceau à l'origine, d'après ce que le modèle sait de l'artiste ; nil s'il ne sait pas ou en cas d'erreur.
+    func guessVoice(title: String, artist: String) async -> KeyFinder.Voice? {
+        guard #available(iOS 26.0, *), SystemLanguageModel.default.isAvailable else { return nil }
+        let session = LanguageModelSession(instructions: """
+            Tu dis si la voix principale d'une chanson connue est celle d'une femme ou d'un homme.
+            Réponds « inconnu » si tu ne connais pas la chanson ou si tu n'es pas sûr.
+            """)
+        let answer = try? await session.respond(to: "Titre : \(title)\nArtiste : \(artist)", generating: VoiceGuess.self).content
+        return answer.flatMap { KeyFinder.Voice(rawValue: $0.voice) }
+    }
+
     private static let instructions = """
         Tu juges l'énergie et l'ambiance d'une chanson connue, d'après son titre, son artiste et le début de ses paroles.
         Énergie : 1 = très calme (ballade douce), 3 = modérée, 5 = très énergique (rock rapide, morceau à danser).
@@ -108,4 +119,11 @@ private struct MoodJudgement {
 
     @Guide(description: "Une à trois ambiances", .count(1...3), .element(.anyOf(Moods.vocabulary)))
     var tags: [String]
+}
+
+@available(iOS 26.0, *)
+@Generable(description: "Voix principale d'une chanson")
+private struct VoiceGuess {
+    @Guide(description: "femme, homme ou inconnu", .anyOf(["femme", "homme", "inconnu"]))
+    var voice: String
 }

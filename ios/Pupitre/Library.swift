@@ -16,6 +16,8 @@ struct Song: Codable, Identifiable, Equatable {
     /// Vitesse en accords seuls, retenue à part ; nil tant qu'elle n'a pas été réglée.
     var chordsSpeed: Double?
     var scale: Double = 1.4
+    /// Qui chante à l'origine, « femme » ou « homme » : la feuille Tonalité en déduit les tonalités pour chaque voix.
+    var originalVoice: String?
 
     var id: String { url }
     var isReady: Bool { text != nil }

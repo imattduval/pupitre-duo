@@ -33,6 +33,9 @@ struct PlayerView: View {
     @State private var isClosedScreen = false
     @State private var controlsHidden = false
     @State private var controlsActivity = 0
+    /// Accords et tonalité du morceau, relus seulement quand son texte change.
+    @State private var keys = KeyFinder.Analysis(text: "")
+    @State private var showsKeys = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -90,15 +93,13 @@ struct PlayerView: View {
               Group {
                   if isWide {
                       // La bande de l'heure existe seulement si iOS la réserve à droite.
+                      // 208 points : trois tuiles par rangée, ou un moins, la tonalité et un plus, chacun d'au moins 56 de large.
                       let strip = insets.trailing
-                      sideControls(width: isClosed ? 122 : max(strip, 0) + (strip > 40 ? 34 : 126), top: isClosed ? 10 : strip > 40 ? 130 : 8, isClosed: isClosed)
-                  } else if isClosed {
-                      closedControls
-                  } else if proxy.size.width >= 600 {
-                      oneLineControls
-                  } else { controls }
+                      sideControls(width: max(208, strip + 34), top: isClosed ? 10 : strip > 40 ? 130 : 8, isClosed: isClosed)
+                  } else { controls(isClosed: isClosed) }
               }
-              .padding(.bottom, isWide ? 16 : max(12, insets.bottom * 0.4))
+              // Toute la zone de la barre d'accueil reste libre : un toucher là ouvre Siri ou quitte l'app.
+              .padding(.bottom, insets.bottom + 12)
               .background(isWide ? Palette.background : Palette.panel)
               }
             }
@@ -107,7 +108,7 @@ struct PlayerView: View {
                     Button(action: showControls) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.title3.bold())
-                            .frame(width: 52, height: 52)
+                            .frame(width: 56, height: 56)
                             .background(Palette.panel, in: .circle)
                             .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
                             .contentShape(.circle)
@@ -115,7 +116,7 @@ struct PlayerView: View {
                     .accessibilityLabel("Afficher les commandes")
                     .foregroundStyle(.primary)
                     .padding(.trailing, 16)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, insets.bottom + 12)
                     .transition(.opacity)
                 }
             }
@@ -126,6 +127,10 @@ struct PlayerView: View {
             PianoChordView(chord: chord.name)
                 .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $showsKeys) {
+            KeyChooserView(song: song, analysis: keys, onChange: change)
+        }
+        .onChange(of: song.text, initial: true) { keys = KeyFinder.Analysis(text: song.text ?? "") }
         // Écran fermé en vertical : l'heure et le réseau laissent la place au morceau. Ouvert, on les garde.
         .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width && $0.size.width < 560 } action: { hidesStatusBar = $0 }
         .statusBarHidden(hidesStatusBar)
@@ -162,16 +167,21 @@ struct PlayerView: View {
         }
     }
 
+    /// Hauteur des cibles : assez grandes pour viser sans regarder, la rangée du bas loin de la barre d'accueil.
+    private static let rowHeight: CGFloat = 60
+    /// Paysage : un peu moins haut, pour que la colonne tienne entière sous l'heure.
+    private static let sideHeight: CGFloat = 56
+
     /// Duo ouvert : l'heure occupe le haut à droite, le titre se place dans la même bande, à sa gauche.
     private func header(topInset: CGFloat, isClosed: Bool, trailing: CGFloat) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 10) {
             // Écran fermé : la caméra est en haut à gauche, le retour passe à droite après l'étoile et le drapeau.
             if !isClosed { iconButton("chevron.left", label: "Retour à la liste") { dismiss() } }
             VStack(alignment: .leading, spacing: 0) {
                 Text(song.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
                 Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
             markButtons(side: false)
             if isClosed {
                 iconButton("chevron.left", label: "Retour à la liste") { dismiss() }
@@ -180,188 +190,156 @@ struct PlayerView: View {
                 iconButton("forward.end.fill", label: "Morceau suivant") { go(1) }
             }
         }
-        .padding(.leading, isClosed ? 16 : 6)
-        .padding(.trailing, isClosed ? trailing + 6 : topInset > 30 ? 180 : 6)
+        .padding(.leading, 16)
+        .padding(.trailing, isClosed ? trailing + 6 : topInset > 30 ? 180 : 16)
         .padding(.top, 6)
         .frame(minHeight: max(56, topInset))
     }
 
-    // Grosses cibles pour viser sans regarder. « Défiler » et l'affichage sont en diagonale
-    // et de couleurs différentes pour ne pas les confondre.
-    private var controls: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) { playButton; speed; searchButton() }
-            HStack(spacing: 8) { key; textSize; modeButton() }
+    // Portrait, ouvert ou fermé : deux rangées plutôt que des boutons rétrécis. « Défiler » et l'affichage
+    // sont en diagonale et de couleurs différentes pour ne pas les confondre. Fermé, pincer règle la taille : la recherche prend sa place.
+    private func controls(isClosed: Bool) -> some View {
+        let height = Self.rowHeight
+        return VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                playButton(height: height)
+                speedStepper(height: height)
+                if !isClosed { searchButton(height: height).frame(width: 64) }
+            }
+            HStack(spacing: 10) {
+                keyStepper(height: height)
+                if isClosed { searchButton(height: height).frame(width: 64) } else { sizeStepper(height: height) }
+                modeButton(height: height).frame(width: 96)
+            }
         }
-        .padding(.horizontal, 8).padding(.top, 8)
+        .padding(.horizontal, 16).padding(.top, 10)
         .frame(maxWidth: .infinity)
     }
 
     // Paysage : tout tient dans la bande de droite, sous l'heure ; le texte garde le reste de l'écran.
     private func sideControls(width: CGFloat, top: CGFloat, isClosed: Bool) -> some View {
         ViewThatFits(in: .vertical) {
-            if isClosed {
-                closedSideColumn
-            } else {
-                sideColumn(play: playButton)
-                // Sous la bande de l'heure, la colonne ne tient entière qu'avec « Défiler » à la hauteur des autres boutons.
-                sideColumn(play: compactPlay)
-            }
-            ScrollView(showsIndicators: false) { if isClosed { closedSideColumn } else { sideColumn(play: compactPlay) } }
+            sideColumn(isClosed: isClosed, playHeight: 64)
+            // Sous la bande de l'heure, la colonne ne tient entière qu'avec « Défiler » à la hauteur des autres boutons.
+            sideColumn(isClosed: isClosed, playHeight: Self.sideHeight)
+            ScrollView(showsIndicators: false) { sideColumn(isClosed: isClosed, playHeight: Self.sideHeight) }
         }
-        .padding(.leading, 4).padding(.trailing, 12).padding(.top, top)
+        .padding(.leading, 4).padding(.trailing, 16).padding(.top, top)
         .frame(width: width)
         .frame(maxHeight: .infinity)
     }
 
-    // Écran fermé : pincer règle la taille et toucher le texte lance le défilement, donc commandes réduites.
-    private var closedControls: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            compactPlay.frame(width: 58)
-            compactSpeed
-            compactKey
-            compactMode.frame(width: 72)
-            compactSearch.frame(width: 48)
-        }
-        .padding(.horizontal, 12).padding(.top, 8)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var closedSideColumn: some View {
-        // Calé en haut : selon le sens du paysage, la caméra arrive en bas à droite.
-        VStack(spacing: 6) {
-            HStack(spacing: 4) {
-                sideButton("chevron.left", label: "Retour à la liste", height: 46) { dismiss() }
-                compactSearch
+    /// Ouvert, calée en bas : le vide reste sous l'heure, où iOS peut afficher ses propres éléments.
+    /// Fermé, calée en haut : selon le sens du paysage, la caméra arrive en bas à droite.
+    /// Retour en haut, étoile et drapeau en bas sur les deux écrans ; trois boutons par rangée au plus pour garder 56 points de large.
+    private func sideColumn(isClosed: Bool, playHeight: CGFloat) -> some View {
+        let height = Self.sideHeight
+        return VStack(spacing: 10) {
+            if !isClosed { Spacer(minLength: 0) }
+            HStack(spacing: 10) {
+                tile("chevron.left", label: "Retour à la liste", height: height) { dismiss() }
+                if isClosed {
+                    searchButton(height: height)
+                } else {
+                    tile("backward.end.fill", label: "Morceau précédent", height: height) { go(-1) }
+                    tile("forward.end.fill", label: "Morceau suivant", height: height) { go(1) }
+                }
             }
-            compactPlay
-            compactSpeed
-            compactKey
-            compactMode
-            // Rangée à part : trois boutons sur la première passeraient sous 44 points de large.
-            HStack(spacing: 4) { markButtons(side: true) }
-            Spacer(minLength: 0)
+            playButton(height: playHeight)
+            speedStepper(height: height)
+            keyStepper(height: height)
+            if !isClosed { sizeStepper(height: height) }
+            modeButton(height: height)
+            HStack(spacing: 10) {
+                if !isClosed { searchButton(height: height) }
+                markButtons(side: true)
+            }
+            if isClosed { Spacer(minLength: 0) }
         }
     }
 
-    private var compactPlay: some View {
-        Button { isPlaying.toggle() } label: {
-            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                .font(.title3.bold())
-                .frame(maxWidth: .infinity, minHeight: 46)
-                .background(Palette.button, in: .rect(cornerRadius: 17))
-                .foregroundStyle(.black)
+    private func speedStepper(height: CGFloat) -> some View {
+        stepper(label: "Vitesse", height: height, minus: { changeSpeed(by: -5) }, plus: { changeSpeed(by: 5) }) {
+            valueLabel(icon: "speedometer", "\(Int(shownSpeed))")
+        }
+    }
+
+    private func keyStepper(height: CGFloat) -> some View {
+        stepper(label: "Ton", height: height,
+                // Ramené dans −6…+5 comme dans la feuille Tonalité : +7 et −5, c'est la même tonalité.
+                minus: { change { $0.transpose = KeyFinder.Analysis.normalized($0.transpose - 1) } },
+                plus: { change { $0.transpose = KeyFinder.Analysis.normalized($0.transpose + 1) } }) {
+            keyValue(height: height)
+        }
+    }
+
+    private func sizeStepper(height: CGFloat) -> some View {
+        stepper(label: "Texte", height: height,
+                minus: { change { $0.scale = max(0.6, $0.scale - 0.1) } },
+                plus: { change { $0.scale = min(2, $0.scale + 0.1) } }) {
+            valueLabel(icon: "textformat.size", "\(Int((song.scale * 100).rounded()))%")
+        }
+    }
+
+    /// Moins et plus séparés par la valeur : jamais l'un pour l'autre.
+    private func stepper<Center: View>(label: String, height: CGFloat, minus: @escaping () -> Void, plus: @escaping () -> Void,
+                                       @ViewBuilder center: () -> Center) -> some View {
+        HStack(spacing: 10) {
+            tile("minus", label: "\(label) moins", height: height, action: minus)
+            center().frame(minWidth: 44)
+            tile("plus", label: "\(label) plus", height: height, action: plus)
+        }
+    }
+
+    private func valueLabel(icon: String, _ value: String) -> some View {
+        VStack(spacing: 2) {
+            Image(systemName: icon).font(.footnote).foregroundStyle(.secondary)
+            Text(value).font(.headline).monospacedDigit().lineLimit(1).fixedSize()
+        }
+    }
+
+    /// Normalisé aussi à l'affichage : un ancien réglage à +7 se lit −5, comme dans la feuille.
+    private var transposeText: String {
+        let steps = KeyFinder.Analysis.normalized(song.transpose)
+        return steps > 0 ? "+\(steps)" : "\(steps)"
+    }
+
+    /// La tonalité jouée, d'après les accords du morceau ; la toucher ouvre le choix. Sans accords, le décalage seul.
+    @ViewBuilder
+    private func keyValue(height: CGFloat) -> some View {
+        if let key = keys.origin?.transposed(by: song.transpose) {
+            Button { showsKeys = true } label: {
+                VStack(spacing: 0) {
+                    Text(key.shortName).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(transposeText).font(.caption2.bold()).monospacedDigit().foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 4)
+                .frame(minWidth: 52, minHeight: height)
+                .tileBackground()
+                .foregroundStyle(Palette.chord)
                 .contentShape(.rect)
-        }
-        .accessibilityLabel(isPlaying ? "Pause" : "Lecture")
-    }
-
-    // Portrait ouvert : tout sur une ligne, le texte gagne la hauteur d'une rangée de boutons.
-    private var oneLineControls: some View {
-        HStack(spacing: 6) {
-            playButton.frame(minWidth: 84)
-            compactSpeed
-            compactKey
-            compactSize
-            modeButton(width: 78)
-            searchButton(width: 52)
-        }
-        .padding(.horizontal, 12).padding(.top, 8)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var compactSpeed: some View {
-        sideStepper(icon: "speedometer", label: "Vitesse", value: "\(Int(shownSpeed))",
-                    minus: { changeSpeed(by: -5) }, plus: { changeSpeed(by: 5) })
-    }
-
-    private var compactKey: some View {
-        sideStepper(icon: "music.note", label: "Ton", value: song.transpose > 0 ? "+\(song.transpose)" : "\(song.transpose)",
-                    minus: { change { $0.transpose -= 1 } },
-                    plus: { change { $0.transpose += 1 } })
-    }
-
-    private var compactSize: some View {
-        sideStepper(icon: "textformat.size", label: "Texte", value: "\(Int((song.scale * 100).rounded()))%",
-                    minus: { change { $0.scale = max(0.6, $0.scale - 0.1) } },
-                    plus: { change { $0.scale = min(2, $0.scale + 0.1) } })
-    }
-
-    private func sideColumn(play: some View) -> some View {
-        VStack(spacing: 4) {
-            // Calé en bas : le vide reste sous l'heure, où iOS peut afficher ses propres éléments.
-            Spacer(minLength: 0)
-            // Même ordre que l'écran fermé : retour et recherche en haut, étoile et drapeau en bas.
-            HStack(spacing: 4) {
-                sideButton("chevron.left", label: "Retour à la liste", height: 46) { dismiss() }
-                compactSearch
             }
-            HStack(spacing: 4) {
-                sideButton("backward.end.fill", label: "Morceau précédent", height: 46) { go(-1) }
-                sideButton("forward.end.fill", label: "Morceau suivant", height: 46) { go(1) }
-            }
-            play
-            compactSpeed
-            compactKey
-            compactSize
-            compactMode
-            // Rangée à part : trois boutons avec le retour passeraient sous 44 points de large.
-            HStack(spacing: 4) { markButtons(side: true) }
+            .accessibilityLabel("Tonalité : \(key.name), \(transposeText == "0" ? "d'origine" : transposeText). Toucher pour choisir")
+        } else {
+            valueLabel(icon: "music.note", transposeText)
         }
     }
 
-    private var compactMode: some View {
-        Button(action: cycleMode) {
-            Text(mode.label)
-                .font(.subheadline.bold())
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, minHeight: 46)
-                .background(Palette.section, in: .rect(cornerRadius: 20))
-                .foregroundStyle(.black)
-                .contentShape(.rect)
-        }
-        .accessibilityLabel(modeDescription)
-    }
-
-    private var compactSearch: some View {
-        Button { onSearch(song) } label: {
-            Image(systemName: "magnifyingglass")
-                .font(.title3.bold())
-                .frame(maxWidth: .infinity, minHeight: 46)
-                .background(Palette.panel, in: .capsule)
-                .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
-                .contentShape(.rect)
-        }
-        .accessibilityLabel("Rechercher un morceau")
-        .foregroundStyle(.primary)
-    }
-
-    private func sideStepper(icon: String, label: String, value: String, minus: @escaping () -> Void, plus: @escaping () -> Void) -> some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.footnote).foregroundStyle(.secondary)
-                Text(value).font(.headline).monospacedDigit().lineLimit(1).fixedSize()
-            }
-            HStack(spacing: 4) {
-                sideButton("minus", label: "\(label) moins", height: 46, action: minus)
-                sideButton("plus", label: "\(label) plus", height: 46, action: plus)
-            }
-        }
-    }
-
-    /// Bouton entouré de la barre de paysage : on voit où toucher sans regarder longtemps.
-    private func sideButton(_ icon: String, label: String, height: CGFloat, tint: Color = .primary, action: @escaping () -> Void) -> some View {
+    /// Cible entourée, sur la barre comme dans la colonne de paysage : on voit où toucher sans regarder longtemps.
+    private func tile(_ icon: String, label: String, height: CGFloat, tint: Color = .primary, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.title3.bold())
                 .frame(maxWidth: .infinity, minHeight: height)
-                .background(Palette.panel, in: .rect(cornerRadius: 17))
-                .overlay(RoundedRectangle(cornerRadius: 17).stroke(.white.opacity(0.35), lineWidth: 1))
+                .tileBackground()
                 .contentShape(.rect)
         }
         .accessibilityLabel(label)
         .foregroundStyle(tint)
+    }
+
+    private func searchButton(height: CGFloat) -> some View {
+        tile("magnifyingglass", label: "Rechercher un morceau", height: height) { onSearch(song) }
     }
 
     /// Étoile « Mes favoris » puis drapeau « À travailler », toujours côte à côte, remplis et jaunes quand le morceau y est.
@@ -379,39 +357,22 @@ struct PlayerView: View {
     private func markButton(_ icon: String, isOn: Bool, label: String, side: Bool, action: @escaping () -> Void) -> some View {
         let tint = isOn ? Palette.chord : Color.primary
         if side {
-            sideButton(icon, label: label, height: 46, tint: tint, action: action)
+            tile(icon, label: label, height: Self.sideHeight, tint: tint, action: action)
         } else {
             iconButton(icon, label: label, tint: tint, action: action)
         }
     }
 
-    private var playButton: some View {
+    private func playButton(height: CGFloat) -> some View {
         Button { isPlaying.toggle() } label: {
             Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                 .font(.title.bold())
-                .frame(maxWidth: .infinity, minHeight: 68)
+                .frame(maxWidth: .infinity, minHeight: height)
                 .background(Palette.button, in: .rect(cornerRadius: 22))
                 .foregroundStyle(.black)
                 .contentShape(.rect)
         }
         .accessibilityLabel(isPlaying ? "Pause" : "Lecture")
-    }
-
-    private func searchButton(width: CGFloat = 76) -> some View {
-        Button { onSearch(song) } label: {
-            Image(systemName: "magnifyingglass")
-                .font(.title2.bold())
-                .frame(width: width, height: 68)
-                .background(Palette.background, in: .rect(cornerRadius: 22))
-                .contentShape(.rect)
-        }
-        .accessibilityLabel("Rechercher un morceau")
-        .foregroundStyle(.primary)
-    }
-
-    private var speed: some View {
-        stepper(icon: "speedometer", label: "Vitesse", value: "\(Int(shownSpeed))",
-                minus: { changeSpeed(by: -5) }, plus: { changeSpeed(by: 5) })
     }
 
     /// Chaque affichage a sa vitesse ; tant qu'elle n'est pas réglée, 70 % du complet en paroles seules, la même en accords seuls.
@@ -434,27 +395,15 @@ struct PlayerView: View {
         }
     }
 
-    private var key: some View {
-        stepper(icon: "music.note", label: "Ton", value: song.transpose > 0 ? "+\(song.transpose)" : "\(song.transpose)",
-                minus: { change { $0.transpose -= 1 } },
-                plus: { change { $0.transpose += 1 } })
-    }
-
-    private var textSize: some View {
-        stepper(icon: "textformat.size", label: "Texte", value: "\(Int((song.scale * 100).rounded()))%",
-                minus: { change { $0.scale = max(0.6, $0.scale - 0.1) } },
-                plus: { change { $0.scale = min(2, $0.scale + 0.1) } })
-    }
-
     /// Le bouton montre l'affichage en cours ; « Complet » est le plus long des trois libellés.
-    private func modeButton(width: CGFloat = 96) -> some View {
+    private func modeButton(height: CGFloat) -> some View {
         Button(action: cycleMode) {
             Text(mode.label)
                 .font(.headline.bold())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .frame(width: width, height: 68)
-                .background(Palette.section, in: .rect(cornerRadius: 22))
+                .frame(maxWidth: .infinity, minHeight: height)
+                .background(Palette.section, in: .rect(cornerRadius: 20))
                 .foregroundStyle(.black)
                 .contentShape(.rect)
         }
@@ -468,34 +417,10 @@ struct PlayerView: View {
         controlsActivity += 1
     }
 
-    private func stepper(icon: String, label: String, value: String, minus: @escaping () -> Void, plus: @escaping () -> Void) -> some View {
-        HStack(spacing: 0) {
-            stepButton("minus", label: "\(label) moins", action: minus)
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.body).foregroundStyle(.secondary)
-                Text(value).font(.subheadline.bold()).monospacedDigit().lineLimit(1).fixedSize()
-            }
-            .frame(minWidth: 42)
-            stepButton("plus", label: "\(label) plus", action: plus)
-        }
-        .frame(maxWidth: .infinity)
-        .background(Palette.background, in: .rect(cornerRadius: 22))
-    }
-
-    private func stepButton(_ icon: String, label: String, height: CGFloat = 68, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.title2.bold())
-                .frame(maxWidth: .infinity, minHeight: height)
-                .contentShape(.rect)
-        }
-        .accessibilityLabel(label)
-        .foregroundStyle(.primary)
-    }
-
+    /// En-tête : 56 points de haut, comme les autres commandes, sans prendre la largeur du titre.
     private func iconButton(_ icon: String, label: String, tint: Color = .primary, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).frame(width: 44, height: 44).contentShape(.rect)
+            Image(systemName: icon).frame(width: 44, height: 56).contentShape(.rect)
         }
         .accessibilityLabel(label)
         .foregroundStyle(tint)
@@ -640,6 +565,14 @@ struct PlayerView: View {
         let close = SuggestionEngine.suggestions(for: candidate(current), among: all.filter { $0.isReady && $0.mood == nil },
                                                  playedAfter: playedAfter, limit: 12)
         await moods.analyze(close.compactMap { songs[$0.url] })
+    }
+}
+
+private extension View {
+    /// Fond des cibles entourées, sur la barre du bas comme dans la colonne de paysage.
+    func tileBackground() -> some View {
+        background(Palette.background, in: .rect(cornerRadius: 17))
+            .overlay(RoundedRectangle(cornerRadius: 17).stroke(.white.opacity(0.35), lineWidth: 1))
     }
 }
 
@@ -917,7 +850,10 @@ struct SheetView: UIViewRepresentable {
             signature = key
             scale = song.scale
             let text = song.text ?? ""
-            let flats = Chords.prefersFlats(text)
+            // Transposé, l'accord s'écrit comme dans sa nouvelle tonalité : « Si♭ majeur » montre Bb, pas A#.
+            // Do majeur et La mineur n'ont pas d'armure : on garde l'écriture du texte (E/G#, pas E/Ab).
+            let target = KeyFinder.Analysis(text: text).origin?.transposed(by: song.transpose)
+            let flats = target.flatMap { $0.accidentals == 0 ? nil : $0.usesFlats } ?? Chords.prefersFlats(text)
             lines = text.components(separatedBy: "\n").compactMap { raw in
                 var line = raw
                 while line.last?.isWhitespace == true { line.removeLast() }
