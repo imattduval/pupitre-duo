@@ -90,6 +90,20 @@ struct ImportedLink: Decodable {
             .filter { $0.hasPrefix("mes-playlists.json.illisible-") }
         precondition(aside.count == 1, "l'ancien fichier est gardé à part")
         precondition(MyPlaylists().lists.map(\.name) == ["Après"])
+
+        // Ancienne version : ses playlists et concerts favoris (par nom) sont épinglés après À travailler, une seule fois.
+        try! FileManager.default.removeItem(at: file)
+        let old = MyPlaylists()
+        old.seedIfNeeded(from: [Playlist(name: "SET", ids: [3]), Playlist(name: "Vide", ids: [])], library: library)
+        // Volatile comme plus haut : CFFIXED_USER_HOME ne détourne pas les préférences, un set() écrirait dans celles du Mac.
+        UserDefaults.standard.register(defaults: [MyPlaylists.oldPinsKey: "Vide\nHistorique\nConcert : Mariage"])
+        old.importOldPins(concerts: [c1])
+        let oldSet = MyPlaylists.listKey(old.lists[0].id), oldVide = MyPlaylists.listKey(old.lists[1].id)
+        precondition(old.orderedKeys(concerts: [c1]) == [work, oldVide, concert, oldSet])
+        precondition(old.pinned == [work, oldVide, concert], "Historique n'a pas d'équivalent : ignoré")
+        old.importOldPins(concerts: [c1])
+        precondition(old.orderedKeys(concerts: [c1]) == [work, oldVide, concert, oldSet], "une reprise de plus ne change rien")
+        precondition(MyPlaylists().pinned == old.pinned, "épingles enregistrées")
         print("ok")
     }
 }

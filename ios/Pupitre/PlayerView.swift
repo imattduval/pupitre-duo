@@ -6,6 +6,9 @@ func dismissKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
 
+/// iPad : ni caméra ni bande de l'heure à contourner, et une fenêtre étroite n'y est pas l'écran fermé du Duo.
+@MainActor let isPad = UIDevice.current.userInterfaceIdiom == .pad
+
 struct PlayerView: View {
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
@@ -47,9 +50,13 @@ struct PlayerView: View {
             let isWide = proxy.size.width > proxy.size.height
             let insets = proxy.safeAreaInsets
             // Écran fermé : 466 points sur son petit côté, contre plus de 620 une fois ouvert.
-            let isClosed = min(proxy.size.width + insets.leading + insets.trailing,
-                               proxy.size.height + insets.top + insets.bottom) < 560
+            let isClosed = !isPad && min(proxy.size.width + insets.leading + insets.trailing,
+                                         proxy.size.height + insets.top + insets.bottom) < 560
             let isClosedPortrait = isClosed && !isWide
+            // iPad en Split View ou Slide Over : commandes réduites comme sur l'écran fermé, sans ses détours pour la caméra.
+            let isCompact = isClosed || (isPad && proxy.size.width < 560)
+            // iPad : la barre d'état couvre tout le haut ; le lecteur passe dessous au lieu de partager sa bande comme sur le Duo.
+            let ignored: Edge.Set = isWide ? [.top, .bottom, .leading, .trailing] : isClosedPortrait ? [.top, .bottom, .trailing] : [.top, .bottom]
             let layout = isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             layout {
               VStack(spacing: 0) {
@@ -59,8 +66,9 @@ struct PlayerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         // Décalé pour rester hors de l'arrondi de l'écran.
                         .padding(.leading, isClosed ? 14 : 34).padding(.trailing, 8).padding(.top, 14).padding(.bottom, 4)
+                        .clearOfWindowControls()
                 } else {
-                    header(topInset: insets.top, isClosed: isClosed, trailing: insets.trailing)
+                    header(topInset: isPad ? 0 : insets.top, isClosed: isClosed, isCompact: isCompact, trailing: insets.trailing)
                     Divider().padding(.trailing, isClosedPortrait ? insets.trailing : 0)
                 }
                 SheetView(song: song, mode: mode, speed: shownSpeed, isPlaying: $isPlaying,
@@ -69,7 +77,8 @@ struct PlayerView: View {
                           sideInset: isClosed && isWide ? 8 : 16,
                           upNext: upNext.url == song.url ? upNext.rows : [],
                           note: song.note ?? "",
-                          onNote: { editsNote = true },
+                          // Pendant un chargement, le morceau peut changer sous la feuille : la note irait au suivant.
+                          onNote: { if !isLoading { editsNote = true } },
                           onScale: { value in change { $0.scale = value } },
                           onBack: { dismiss() },
                           onTap: textTapped,
@@ -102,7 +111,7 @@ struct PlayerView: View {
                       // 208 points : trois tuiles par rangée, ou un moins, la tonalité et un plus, chacun d'au moins 56 de large.
                       let strip = insets.trailing
                       sideControls(width: max(208, strip + 34), top: isClosed ? 10 : strip > 40 ? 130 : 8, isClosed: isClosed)
-                  } else { controls(isClosed: isClosed) }
+                  } else { controls(isCompact: isCompact, isNarrow: isPad && proxy.size.width < 400) }
               }
               // Toute la zone de la barre d'accueil reste libre : un toucher là ouvre Siri ou quitte l'app.
               .padding(.bottom, insets.bottom + 12)
@@ -126,7 +135,7 @@ struct PlayerView: View {
                     .transition(.opacity)
                 }
             }
-            .ignoresSafeArea(edges: isWide ? [.top, .bottom, .leading, .trailing] : isClosedPortrait ? [.top, .bottom, .trailing] : [.top, .bottom])
+            .ignoresSafeArea(edges: isPad ? ignored.subtracting(.top) : ignored)
         }
         .background(Palette.background)
         .sheet(item: $tappedChord) { chord in
@@ -144,10 +153,10 @@ struct PlayerView: View {
         }
         .onChange(of: song.text, initial: true) { keys = KeyFinder.Analysis(text: song.text ?? "") }
         // Écran fermé en vertical : l'heure et le réseau laissent la place au morceau. Ouvert, on les garde.
-        .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width && $0.size.width < 560 } action: { hidesStatusBar = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width && $0.size.width < 560 } action: { hidesStatusBar = $0 && !isPad }
         .statusBarHidden(hidesStatusBar)
         // Écran fermé en vertical seulement ; en paysage, les commandes restent : élargir le texte le ferait sauter.
-        .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width && $0.size.width < 560 } action: { isClosedScreen = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width && $0.size.width < 560 } action: { isClosedScreen = $0 && !isPad }
         // Pendant le défilement, les commandes s'effacent après 10 secondes sans y toucher.
         .task(id: "\(isPlaying)-\(isClosedScreen)-\(controlsActivity)") {
             guard isPlaying, isClosedScreen else {
@@ -185,7 +194,7 @@ struct PlayerView: View {
     private static let sideHeight: CGFloat = 56
 
     /// Duo ouvert : l'heure occupe le haut à droite, le titre se place dans la même bande, à sa gauche.
-    private func header(topInset: CGFloat, isClosed: Bool, trailing: CGFloat) -> some View {
+    private func header(topInset: CGFloat, isClosed: Bool, isCompact: Bool, trailing: CGFloat) -> some View {
         HStack(spacing: 10) {
             // Écran fermé : la caméra est en haut à gauche, le retour passe à droite après l'étoile et le drapeau.
             if !isClosed { iconButton("chevron.left", label: "Retour à la liste") { dismiss() } }
@@ -200,7 +209,8 @@ struct PlayerView: View {
                 fileButton(side: false)
                 if isClosed {
                     iconButton("chevron.left", label: "Retour à la liste") { dismiss() }
-                } else {
+                } else if !isCompact {
+                    // Fenêtre étroite d'iPad : comme sur l'écran fermé, le titre garde la place de précédent et suivant.
                     iconButton("backward.end.fill", label: "Morceau précédent") { go(-1) }
                     iconButton("forward.end.fill", label: "Morceau suivant") { go(1) }
                 }
@@ -210,26 +220,44 @@ struct PlayerView: View {
         .padding(.trailing, isClosed ? trailing + 6 : topInset > 30 ? 180 : 16)
         .padding(.top, 6)
         .frame(minHeight: max(56, topInset))
+        .clearOfWindowControls()
     }
 
     // Portrait, ouvert ou fermé : deux rangées plutôt que des boutons rétrécis. « Défiler » et l'affichage
-    // sont en diagonale et de couleurs différentes pour ne pas les confondre. Fermé, pincer règle la taille : la recherche prend sa place.
-    private func controls(isClosed: Bool) -> some View {
+    // sont en diagonale et de couleurs différentes pour ne pas les confondre. Fermé (ou fenêtre étroite d'iPad), pincer règle
+    // la taille : la recherche prend sa place.
+    private func controls(isCompact: Bool, isNarrow: Bool) -> some View {
         let height = Self.rowHeight
         return VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                playButton(height: height)
+            if isNarrow {
+                // Fenêtre d'iPad de moins de 400 points : trois rangées, sinon les moins et les plus passent sous 44 points.
+                HStack(spacing: 10) {
+                    playButton(height: height)
+                    noteButton(height: height).frame(width: 64)
+                    searchButton(height: height).frame(width: 64)
+                }
                 speedStepper(height: height)
-                noteButton(height: height).frame(width: 64)
-                if !isClosed { searchButton(height: height).frame(width: 64) }
-            }
-            HStack(spacing: 10) {
-                keyStepper(height: height)
-                if isClosed { searchButton(height: height).frame(width: 64) } else { sizeStepper(height: height) }
-                modeButton(height: height).frame(width: 96)
+                HStack(spacing: 10) {
+                    keyStepper(height: height)
+                    modeButton(height: height).frame(width: 96)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    playButton(height: height)
+                    speedStepper(height: height)
+                    noteButton(height: height).frame(width: 64)
+                    if !isCompact { searchButton(height: height).frame(width: 64) }
+                }
+                HStack(spacing: 10) {
+                    keyStepper(height: height)
+                    if isCompact { searchButton(height: height).frame(width: 64) } else { sizeStepper(height: height) }
+                    modeButton(height: height).frame(width: 96)
+                }
             }
         }
         .padding(.horizontal, 16).padding(.top, 10)
+        // Grand iPad : centrées plutôt qu'étirées ; le Duo ouvert (626 points) reste sous la limite.
+        .frame(maxWidth: 660)
         .frame(maxWidth: .infinity)
     }
 
@@ -386,6 +414,8 @@ struct PlayerView: View {
             controlsActivity += 1
             showsFiling = true
         }
+        // Comme la note : rien à ranger tant que le morceau suivant se charge.
+        .disabled(isLoading)
     }
 
     private func noteButton(height: CGFloat) -> some View {
@@ -395,6 +425,8 @@ struct PlayerView: View {
             controlsActivity += 1
             editsNote = true
         }
+        // La feuille suivrait le morceau chargé entre-temps et y écrirait la note tapée pour celui-ci.
+        .disabled(isLoading)
     }
 
     @ViewBuilder
@@ -617,6 +649,15 @@ private extension View {
     func tileBackground() -> some View {
         background(Palette.background, in: .rect(cornerRadius: 17))
             .overlay(RoundedRectangle(cornerRadius: 17).stroke(.white.opacity(0.35), lineWidth: 1))
+    }
+
+    /// iPad en fenêtre (iPadOS 26) : fermer, réduire et disposer prennent le coin haut gauche, que la zone sûre ne contourne pas.
+    @MainActor @ViewBuilder func clearOfWindowControls() -> some View {
+        if #available(iOS 26, *), isPad {
+            containerCornerOffset(.leading, sizeToFit: true)
+        } else {
+            self
+        }
     }
 }
 
@@ -975,7 +1016,9 @@ struct SheetView: UIViewRepresentable {
             let unit = ("M" as NSString).size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: 100, weight: .regular)]).width / 100
             // Taille liée à la largeur de l'écran, pas à la ligne la plus longue : une longue ligne
             // passe à la ligne au lieu de rapetisser tout le morceau.
-            let size = max(14, available / 35) * scale
+            // iPad : plafonnée à 20 points de base (avant le réglage du morceau), sinon le texte devient énorme sur 13 pouces.
+            let base = max(14, available / 35)
+            let size = (scroll.traitCollection.userInterfaceIdiom == .pad ? min(20, base) : base) * scale
             visible = Chords.wrap(lines, width: max(10, Int(available / (size * unit))))
             columnWidth = ("M" as NSString).size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: size, weight: .bold)]).width
             let paragraph = NSMutableParagraphStyle()

@@ -23,6 +23,7 @@ struct PupitreApp: App {
     var body: some Scene {
         WindowGroup {
             LibraryView()
+                .essaiFenetre()
                 .id(generation)
                 .environment(library)
                 .environment(workList)
@@ -44,6 +45,7 @@ struct PupitreApp: App {
                 .onAppear {
                     UIApplication.shared.isIdleTimerDisabled = true
                     myPlaylists.seedIfNeeded(from: library.playlists, library: library)
+                    myPlaylists.importOldPins(concerts: concerts.all)
                     restartMoodAnalysis(active: scenePhase == .active)
                 }
                 .onChange(of: scenePhase) { _, phase in
@@ -70,6 +72,8 @@ struct PupitreApp: App {
         myPlaylists = MyPlaylists()
         // Une seule fois en tout : sans effet si les playlists ont déjà été copiées avant la sauvegarde.
         myPlaylists.seedIfNeeded(from: library.playlists, library: library)
+        // Une ancienne sauvegarde ramène ses playlists favorites : elles sont épinglées comme au premier lancement.
+        myPlaylists.importOldPins(concerts: concerts.all)
         transitions = PlayTransitions()
         moods = Moods()
         moodsTried = []
@@ -101,6 +105,29 @@ struct PupitreApp: App {
             guard !Task.isCancelled, moods.isAvailable else { return }
             moodsTried.insert(song.url)
         }
+    }
+}
+
+extension View {
+    /// Essais sur simulateur, qui ne sait ni pivoter un iPad ni ouvrir une Split View : `-fenetre 1180x820` dessine l'app
+    /// à cette taille, bordée de rouge et réduite pour tenir dans l'écran.
+    @ViewBuilder func essaiFenetre() -> some View {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-fenetre"), index + 1 < arguments.count,
+           case let size = arguments[index + 1].split(separator: "x").compactMap({ Double($0) }), size.count == 2 {
+            GeometryReader { screen in
+                self.frame(width: size[0], height: size[1])
+                    .border(Color.red)
+                    .scaleEffect(min(1, screen.size.width / size[0], screen.size.height / size[1]))
+                    .frame(width: screen.size.width, height: screen.size.height)
+            }
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }
 

@@ -14,6 +14,8 @@ struct UserList: Codable, Identifiable, Hashable {
     static let workKey = "travail"
     static func listKey(_ id: UUID) -> String { "liste:\(id.uuidString)" }
     static func concertKey(_ id: UUID) -> String { "concert:\(id.uuidString)" }
+    /// Ancienne version : les playlists favorites (tuiles du haut), par nom, une par ligne.
+    static let oldPinsKey = "playlists.favorites"
 
     private(set) var lists: [UserList] = []
     /// Toujours rangé épinglées d'abord : togglePin insère à la frontière, move enregistre l'ordre résolu.
@@ -58,6 +60,19 @@ struct UserList: Codable, Identifiable, Hashable {
         pinned.insert(Self.workKey)
         seeded = true
         save()
+    }
+
+    /// Une fois, après la copie UG : les playlists et concerts favoris de l'ancienne version restent épinglés, dans leur ordre.
+    /// La clé effacée sert de marque : la reprise marche aussi si cette version a déjà été ouverte (copie déjà faite).
+    func importOldPins(concerts: [Concert]) {
+        guard !unreadable, let saved = UserDefaults.standard.string(forKey: Self.oldPinsKey) else { return }
+        // Les autres anciennes favorites (décennies, langues, Historique…) n'ont pas de place dans l'onglet Playlists.
+        let keys = saved.split(separator: "\n").compactMap { name in
+            lists.first { $0.name == name }.map { Self.listKey($0.id) }
+                ?? concerts.first { Concerts.prefix + $0.name == name }.map { Self.concertKey($0.id) }
+        }
+        for key in keys where !pinned.contains(key) { togglePin(key) }
+        UserDefaults.standard.removeObject(forKey: Self.oldPinsKey)
     }
 
     @discardableResult

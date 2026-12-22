@@ -17,6 +17,7 @@ final class Backup {
     private static let autoKey = "sauvegarde.auto"
     /// Date du fichier juste après notre dernière écriture ou restauration : l'automatique n'écrase qu'un fichier resté tel quel.
     private static let dateKey = "sauvegarde.date"
+    /// « playlists.favorites » reste : une sauvegarde d'avant les playlists à moi y garde les épingles que MyPlaylists reprend.
     private static let defaultsKeys = ["playlists.favorites", "playlist.ouverte"]
 
     private struct Archive: Codable {

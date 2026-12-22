@@ -128,7 +128,14 @@ struct LibraryView: View {
                 if query.isEmpty {
                     header
                     offlineSection
-                    if !filtered.isEmpty { songSections }
+                    if !filtered.isEmpty {
+                        songSections
+                    } else if let empty = emptyMessage {
+                        // Dans la liste, sous l'en-tête : posé par-dessus, il recouvrait le titre de la playlist (Duo fermé en paysage).
+                        ContentUnavailableView(empty.title, systemImage: empty.icon, description: Text(empty.text))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
                 } else if !filtered.isEmpty {
                     Section {
                         ForEach(filtered) { row($0) }
@@ -176,9 +183,7 @@ struct LibraryView: View {
             }
             .overlay {
                 Group {
-                    if query.isEmpty, scope.isEmpty, !showsIndex, let empty = emptyMessage {
-                        ContentUnavailableView(empty.title, systemImage: empty.icon, description: Text(empty.text))
-                    } else if library.songs.isEmpty && !searched && !isSearching && !showsIndex {
+                    if emptyMessage == nil, library.songs.isEmpty && !searched && !isSearching && !showsIndex {
                         ContentUnavailableView("Cherche un morceau",
                                                systemImage: "music.note.list",
                                                description: Text("Touche « Rechercher » en bas, écris un titre ou un artiste, puis valide."))
@@ -340,9 +345,11 @@ struct LibraryView: View {
         }
         .fullScreenCover(item: $playing, onDismiss: { resumesPlayer = false; openBlockedPage() }) { song in
             stores(PlayerView(song: song, playlist: current, resume: resumesPlayer, onSearch: { openSearch(from: $0) }))
+                .essaiFenetre()
         }
         .sheet(item: $browsing) { target in
-            stores(BrowserView(start: target.url))
+            // iPad : une page web entière plutôt qu'une petite fenêtre centrée ; sur iPhone, rien ne change.
+            stores(BrowserView(start: target.url)).presentationSizing(.page)
         }
     }
 
@@ -549,7 +556,7 @@ struct LibraryView: View {
         return savedConcert(forKey: key).map { concertPlaylists[$0.id] ?? concerts.playlist($0, in: library) }
     }
 
-    /// Épinglées d'abord, puis le reste, dans l'ordre choisi ; Modifier pour réordonner, épingler, supprimer.
+    /// Épinglées d'abord, puis le reste, dans l'ordre choisi ; Modifier pour réordonner et épingler, balayer pour supprimer.
     @ViewBuilder
     private var playlistsIndex: some View {
         let keys = myPlaylists.orderedKeys(concerts: concerts.all)
@@ -579,7 +586,8 @@ struct LibraryView: View {
             Section {
                 ForEach(pinned, id: \.self) { playlistRow($0) }
                     .onMove { myPlaylists.move(fromOffsets: $0, toOffset: $1, concerts: concerts.all) }
-                    .onDelete { offsets in pendingDeletion = offsets.first.flatMap { userList(forKey: pinned[$0]) } }
+                    // Maquette : en mode Modifier, ni rond rouge ni décalage ; on supprime en balayant hors de ce mode.
+                    .onDelete(perform: isEditing ? nil : { offsets in pendingDeletion = offsets.first.flatMap { userList(forKey: pinned[$0]) } })
             } header: {
                 sectionHeader("Épinglées en haut")
             }
@@ -591,7 +599,7 @@ struct LibraryView: View {
                     myPlaylists.move(fromOffsets: IndexSet(source.map { $0 + pinnedCount }),
                                      toOffset: destination + pinnedCount, concerts: concerts.all)
                 }
-                .onDelete { offsets in pendingDeletion = offsets.first.flatMap { userList(forKey: others[$0]) } }
+                .onDelete(perform: isEditing ? nil : { offsets in pendingDeletion = offsets.first.flatMap { userList(forKey: others[$0]) } })
             Button {
                 newPlaylistName = ""
                 isCreatingPlaylist = true
@@ -672,6 +680,8 @@ struct LibraryView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                // 8 points avant la poignée système : un toucher au bord de l'étoile ne tombe pas dessus.
+                .padding(.trailing, 8)
                 .accessibilityLabel(isPinned ? "Désépingler la playlist \(title)" : "Épingler la playlist \(title)")
             }
         }
@@ -756,7 +766,9 @@ struct LibraryView: View {
         }
     }
 
+    /// Seulement pour un onglet ou une liste vide, hors recherche et hors liste des playlists.
     private var emptyMessage: (title: String, icon: String, text: String)? {
+        guard query.isEmpty, scope.isEmpty, !showsIndex else { return nil }
         switch tab {
         case .library:
             return filterName == Self.readyName

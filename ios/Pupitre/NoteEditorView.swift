@@ -46,14 +46,17 @@ struct NoteEditorView: View {
                 .focused($isFocused)
                 .accessibilityLabel("Note")
             HStack(spacing: 12) {
-                Button("Annuler") { dismiss() }
-                    .frame(minWidth: 44, minHeight: 44)
+                // Cadre et forme dans le label : avec le style .plain, seul le label reçoit le toucher.
+                Button { dismiss() } label: {
+                    Text("Annuler").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
                 Spacer(minLength: 0)
                 // Vide le champ seulement : rien n'est perdu avant « Enregistrer ».
-                Button("Effacer", systemImage: "trash", role: .destructive) { text = "" }
-                    .frame(minHeight: 44)
-                    .foregroundStyle(Palette.chord)
-                    .disabled(text.isEmpty)
+                Button(role: .destructive) { text = "" } label: {
+                    Label("Effacer", systemImage: "trash").frame(minHeight: 44).contentShape(.rect)
+                }
+                .foregroundStyle(Palette.chord)
+                .disabled(text.isEmpty)
             }
             .font(.headline)
             .buttonStyle(.plain)

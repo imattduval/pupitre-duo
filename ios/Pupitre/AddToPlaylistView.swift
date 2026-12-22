@@ -75,7 +75,8 @@ struct AddToPlaylistView: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .padding(.horizontal, 20).padding(.top, 24)
-        .presentationDetents([.large])
+        // Comme la maquette : le haut du morceau reste visible au-dessus ; .large pour une longue liste de playlists.
+        .presentationDetents([.fraction(0.72), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Palette.panel)
         .alert("Nouvelle playlist", isPresented: $isNaming) {
