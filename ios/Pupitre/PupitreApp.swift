@@ -8,6 +8,7 @@ struct PupitreApp: App {
     @State private var concerts = Concerts()
     @State private var offline = OfflineLoader()
     @State private var favorites = Favorites()
+    @State private var myPlaylists = MyPlaylists()
     @State private var transitions = PlayTransitions()
     @State private var moods = Moods()
     @State private var backup = Backup()
@@ -28,6 +29,7 @@ struct PupitreApp: App {
                 .environment(concerts)
                 .environment(offline)
                 .environment(favorites)
+                .environment(myPlaylists)
                 .environment(transitions)
                 .environment(moods)
                 .environment(backup)
@@ -41,6 +43,7 @@ struct PupitreApp: App {
                 // Au piano, l'écran ne doit jamais s'éteindre tant que l'app est ouverte.
                 .onAppear {
                     UIApplication.shared.isIdleTimerDisabled = true
+                    myPlaylists.seedIfNeeded(from: library.playlists, library: library)
                     restartMoodAnalysis(active: scenePhase == .active)
                 }
                 .onChange(of: scenePhase) { _, phase in
@@ -64,6 +67,9 @@ struct PupitreApp: App {
         workList = WorkList()
         concerts = Concerts()
         favorites = Favorites()
+        myPlaylists = MyPlaylists()
+        // Une seule fois en tout : sans effet si les playlists ont déjà été copiées avant la sauvegarde.
+        myPlaylists.seedIfNeeded(from: library.playlists, library: library)
         transitions = PlayTransitions()
         moods = Moods()
         moodsTried = []

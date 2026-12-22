@@ -18,6 +18,8 @@ struct Song: Codable, Identifiable, Equatable {
     var scale: Double = 1.4
     /// Qui chante à l'origine, « femme » ou « homme » : la feuille Tonalité en déduit les tonalités pour chaque voix.
     var originalVoice: String?
+    /// Note perso du morceau ; optionnelle pour que les fichiers écrits avant elle se relisent tels quels.
+    var note: String?
 
     var id: String { url }
     var isReady: Bool { text != nil }

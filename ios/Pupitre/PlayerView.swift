@@ -20,7 +20,11 @@ struct PlayerView: View {
     @Environment(Favorites.self) private var favorites
     @Environment(PlayTransitions.self) private var transitions
     @Environment(Moods.self) private var moods
+    @Environment(MyPlaylists.self) private var myPlaylists
+    @Environment(Concerts.self) private var concerts
     @State private var tappedChord: TappedChord?
+    @State private var showsFiling = false
+    @State private var editsNote = false
     @State private var isLoading = false
     @State private var message: String?
     @State private var isPlaying = false
@@ -64,6 +68,8 @@ struct PlayerView: View {
                           topInset: 0,
                           sideInset: isClosed && isWide ? 8 : 16,
                           upNext: upNext.url == song.url ? upNext.rows : [],
+                          note: song.note ?? "",
+                          onNote: { editsNote = true },
                           onScale: { value in change { $0.scale = value } },
                           onBack: { dismiss() },
                           onTap: textTapped,
@@ -130,6 +136,12 @@ struct PlayerView: View {
         .sheet(isPresented: $showsKeys) {
             KeyChooserView(song: song, analysis: keys, onChange: change)
         }
+        .sheet(isPresented: $showsFiling) {
+            AddToPlaylistView(song: song)
+        }
+        .sheet(isPresented: $editsNote) {
+            NoteEditorView(title: song.title, note: song.note) { value in change { $0.note = value } }
+        }
         .onChange(of: song.text, initial: true) { keys = KeyFinder.Analysis(text: song.text ?? "") }
         // Écran fermé en vertical : l'heure et le réseau laissent la place au morceau. Ouvert, on les garde.
         .onGeometryChange(for: Bool.self) { $0.size.height > $0.size.width && $0.size.width < 560 } action: { hidesStatusBar = $0 }
@@ -182,12 +194,16 @@ struct PlayerView: View {
                 Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-            markButtons(side: false)
-            if isClosed {
-                iconButton("chevron.left", label: "Retour à la liste") { dismiss() }
-            } else {
-                iconButton("backward.end.fill", label: "Morceau précédent") { go(-1) }
-                iconButton("forward.end.fill", label: "Morceau suivant") { go(1) }
+            // Cibles de 44 points jointives : avec « Ranger » en plus, le titre garde presque toute sa largeur.
+            HStack(spacing: 0) {
+                markButtons(side: false)
+                fileButton(side: false)
+                if isClosed {
+                    iconButton("chevron.left", label: "Retour à la liste") { dismiss() }
+                } else {
+                    iconButton("backward.end.fill", label: "Morceau précédent") { go(-1) }
+                    iconButton("forward.end.fill", label: "Morceau suivant") { go(1) }
+                }
             }
         }
         .padding(.leading, 16)
@@ -204,6 +220,7 @@ struct PlayerView: View {
             HStack(spacing: 10) {
                 playButton(height: height)
                 speedStepper(height: height)
+                noteButton(height: height).frame(width: 64)
                 if !isClosed { searchButton(height: height).frame(width: 64) }
             }
             HStack(spacing: 10) {
@@ -232,6 +249,7 @@ struct PlayerView: View {
     /// Ouvert, calée en bas : le vide reste sous l'heure, où iOS peut afficher ses propres éléments.
     /// Fermé, calée en haut : selon le sens du paysage, la caméra arrive en bas à droite.
     /// Retour en haut, étoile et drapeau en bas sur les deux écrans ; trois boutons par rangée au plus pour garder 56 points de large.
+    /// Note et « Ranger » partagent des rangées existantes : une rangée de plus ferait défiler la colonne sous l'heure.
     private func sideColumn(isClosed: Bool, playHeight: CGFloat) -> some View {
         let height = Self.sideHeight
         return VStack(spacing: 10) {
@@ -245,11 +263,17 @@ struct PlayerView: View {
                     tile("forward.end.fill", label: "Morceau suivant", height: height) { go(1) }
                 }
             }
-            playButton(height: playHeight)
+            HStack(spacing: 10) {
+                playButton(height: playHeight)
+                noteButton(height: playHeight).frame(width: 56)
+            }
             speedStepper(height: height)
             keyStepper(height: height)
             if !isClosed { sizeStepper(height: height) }
-            modeButton(height: height)
+            HStack(spacing: 10) {
+                modeButton(height: height)
+                fileButton(side: true).frame(width: 56)
+            }
             HStack(spacing: 10) {
                 if !isClosed { searchButton(height: height) }
                 markButtons(side: true)
@@ -353,6 +377,26 @@ struct PlayerView: View {
                    label: isWork ? "Retirer de À travailler" : "Ajouter à À travailler", side: side, action: toggleWork)
     }
 
+    /// « Ranger » : coché et jaune dès que le morceau est dans une de mes playlists ou un concert.
+    @ViewBuilder
+    private func fileButton(side: Bool) -> some View {
+        let isFiled = !myPlaylists.lists(containing: song.url).isEmpty || concerts.all.contains { !$0.positions(of: song.url).isEmpty }
+        markButton(isFiled ? "text.badge.checkmark" : "text.badge.plus", isOn: isFiled,
+                   label: isFiled ? "Ranger dans une playlist, déjà rangé" : "Ranger dans une playlist", side: side) {
+            controlsActivity += 1
+            showsFiling = true
+        }
+    }
+
+    private func noteButton(height: CGFloat) -> some View {
+        let hasNote = !(song.note ?? "").isEmpty
+        return tile("square.and.pencil", label: hasNote ? "Modifier la note" : "Ajouter une note", height: height,
+                    tint: hasNote ? Palette.chord : .primary) {
+            controlsActivity += 1
+            editsNote = true
+        }
+    }
+
     @ViewBuilder
     private func markButton(_ icon: String, isOn: Bool, label: String, side: Bool, action: @escaping () -> Void) -> some View {
         let tint = isOn ? Palette.chord : Color.primary
@@ -439,8 +483,8 @@ struct PlayerView: View {
             flash("Retiré des favoris")
             return
         }
-        // Déjà rangé dans une playlist UG : le dire évite d'aller l'y ajouter une seconde fois.
-        let lists = song.tabID.map { id in library.playlists.filter { $0.ids.contains(id) } } ?? []
+        // Déjà rangé dans une de mes playlists : le dire évite d'aller l'y ajouter une seconde fois.
+        let lists = myPlaylists.lists(containing: song.url)
         switch lists.count {
         case 0: flash("Ajouté aux favoris")
         case 1: flash("Ajouté aux favoris · déjà dans « \(lists[0].name) »", seconds: 2.5)
@@ -615,29 +659,32 @@ struct UpNextRow: Equatable, Identifiable {
 /// « À jouer ensuite », hébergé sous le texte dans le même défilement : on le voit en arrivant à la fin.
 private struct UpNextView: View {
     let rows: [UpNextRow]
+    /// Taille du texte du morceau : à 140 % (réglage par défaut) les tailles de base, jusqu'à un tiers de plus.
+    let scale: Double
     let onOpen: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let factor = min(1.35, max(1, scale / 1.4))
+        VStack(alignment: .leading, spacing: 10) {
             Text("À jouer ensuite")
-                .font(.title3.bold())
+                .font(.system(size: 22 * factor, weight: .bold))
                 .foregroundStyle(Palette.section)
                 .accessibilityAddTraits(.isHeader)
             ForEach(rows) { row in
                 Button { onOpen(row.url) } label: {
                     HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(row.title).font(.headline).foregroundStyle(.white).lineLimit(1)
-                            Text(row.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(row.title).font(.system(size: 19 * factor, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
+                            Text(row.artist).font(.system(size: 16 * factor)).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 8)
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text(row.reason).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            if !row.isReady { Text("À charger").font(.caption).foregroundStyle(Palette.chord) }
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(row.reason).font(.system(size: 14 * factor)).foregroundStyle(.secondary).lineLimit(1)
+                            if !row.isReady { Text("À charger").font(.system(size: 14 * factor)).foregroundStyle(Palette.chord) }
                         }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 64 * factor, alignment: .leading)
                     .background(Palette.panel, in: .rect(cornerRadius: 14))
                     .contentShape(.rect)
                 }
@@ -648,6 +695,31 @@ private struct UpNextView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // Racine à part, hors de l'arbre de l'app : elle n'hérite ni du mode sombre ni de la teinte.
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Note perso, en tête du texte dans le même défilement : lue en ouvrant le morceau, elle part avec le texte.
+private struct NoteBannerView: View {
+    let text: String
+    let onEdit: () -> Void
+
+    var body: some View {
+        Button(action: onEdit) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "square.and.pencil").foregroundStyle(Palette.chord)
+                Text(text).font(.system(size: 17)).foregroundStyle(.white).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .background(Palette.panel, in: .rect(cornerRadius: 14))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Note : \(text)")
+        .accessibilityHint("Modifier la note")
+        // Racine à part, comme « À jouer ensuite ».
         .environment(\.colorScheme, .dark)
     }
 }
@@ -665,6 +737,9 @@ struct SheetView: UIViewRepresentable {
     let topInset: CGFloat
     let sideInset: CGFloat
     let upNext: [UpNextRow]
+    /// Vide : pas d'encart.
+    let note: String
+    let onNote: () -> Void
     let onScale: (Double) -> Void
     let onBack: () -> Void
     let onTap: () -> Void
@@ -685,6 +760,7 @@ struct SheetView: UIViewRepresentable {
         label.accessibilityIdentifier = "sheet.text"
         scroll.addSubview(label)
         scroll.addSubview(context.coordinator.footer.view)
+        scroll.addSubview(context.coordinator.noteHost.view)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.delegate = context.coordinator
         scroll.addGestureRecognizer(tap)
@@ -712,6 +788,9 @@ struct SheetView: UIViewRepresentable {
         coordinator.onTap = onTap
         coordinator.onChord = onChord
         coordinator.onUpNext = onUpNext
+        coordinator.onNote = onNote
+        // Avant le texte : sa mise en page tient compte de l'encart d'un coup.
+        coordinator.setNote(note)
         coordinator.render(song: song, mode: mode)
         coordinator.setUpNext(upNext)
         coordinator.setPlaying(isPlaying)
@@ -743,16 +822,24 @@ struct SheetView: UIViewRepresentable {
         var onTap: () -> Void = {}
         var onChord: (String) -> Void = { _ in }
         var onUpNext: (String) -> Void = { _ in }
+        var onNote: () -> Void = {}
         private var upNext: [UpNextRow] = []
-        /// Les suggestions sous le texte. Le bouton passe par onUpNext, la vue n'est refaite que si les lignes changent.
-        fileprivate lazy var footer: UIHostingController<UpNextView> = {
-            let host = UIHostingController(rootView: UpNextView(rows: [], onOpen: { _ in }))
+        /// Taille avec laquelle les suggestions ont été faites : elles suivent celle du texte.
+        private var footerScale: Double = 0
+        private var note = ""
+        /// Les suggestions sous le texte. Le bouton passe par onUpNext, la vue n'est refaite que si les lignes ou la taille changent.
+        fileprivate lazy var footer: UIHostingController<UpNextView> = Self.host(UpNextView(rows: [], scale: 1, onOpen: { _ in }))
+        /// La note au-dessus du texte ; le toucher passe par onNote.
+        fileprivate lazy var noteHost: UIHostingController<NoteBannerView> = Self.host(NoteBannerView(text: "", onEdit: {}))
+
+        private static func host<Content: View>(_ view: Content) -> UIHostingController<Content> {
+            let host = UIHostingController(rootView: view)
             host.view.backgroundColor = .clear
             host.view.isHidden = true
             // Dans le défilement, les marges de sécurité décaleraient les lignes selon la position.
             host.safeAreaRegions = []
             return host
-        }()
+        }
         private var pinchStart: Double = 1
         private var pointsPerSecond: Double = 20
         var pendingOffset: CGFloat?
@@ -829,19 +916,30 @@ struct SheetView: UIViewRepresentable {
             return velocity.x > 0 && velocity.x > abs(velocity.y) * 2
         }
 
-        // Un toucher sur une suggestion reste à son bouton : ni pause, ni clavier d'accord, ni touche annulée.
+        // Un toucher sur une suggestion ou sur la note reste à son bouton : ni pause, ni clavier d'accord, ni touche annulée.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            !(gesture is UITapGestureRecognizer && touch.view?.isDescendant(of: footer.view) == true)
+            guard gesture is UITapGestureRecognizer, let view = touch.view else { return true }
+            return !view.isDescendant(of: footer.view) && !view.isDescendant(of: noteHost.view)
         }
 
         func setUpNext(_ rows: [UpNextRow]) {
-            guard rows != upNext else { return }
+            guard rows != upNext || scale != footerScale else { return }
             // Lignes à l'écran : les remplacer ferait toucher un autre morceau que celui visé ; elles changeront hors de la vue.
-            if let scroll, !upNext.isEmpty, scroll.bounds.intersects(footer.view.frame) { return }
+            if rows != upNext, let scroll, !upNext.isEmpty, scroll.bounds.intersects(footer.view.frame) { return }
             upNext = rows
-            footer.rootView = UpNextView(rows: rows, onOpen: { [weak self] url in self?.onUpNext(url) })
+            footerScale = scale
+            footer.rootView = UpNextView(rows: rows, scale: scale, onOpen: { [weak self] url in self?.onUpNext(url) })
             footer.view.isHidden = rows.isEmpty
             placeFooter()
+        }
+
+        func setNote(_ text: String) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed != note else { return }
+            note = trimmed
+            noteHost.rootView = NoteBannerView(text: trimmed, onEdit: { [weak self] in self?.onNote() })
+            noteHost.view.isHidden = trimmed.isEmpty
+            layout()
         }
 
         func render(song: Song, mode: SheetMode) {
@@ -895,7 +993,13 @@ struct SheetView: UIViewRepresentable {
             let position = scroll.contentSize.height > 0 ? scroll.contentOffset.y / scroll.contentSize.height : 0
             label.attributedText = output
             let needed = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-            label.frame = CGRect(x: inset, y: inset + topInset, width: available, height: needed.height)
+            var top = inset + topInset
+            if !note.isEmpty {
+                let height = noteHost.sizeThatFits(in: CGSize(width: available, height: .greatestFiniteMagnitude)).height
+                noteHost.view.frame = CGRect(x: inset, y: top, width: available, height: height)
+                top += height + 20
+            }
+            label.frame = CGRect(x: inset, y: top, width: available, height: needed.height)
             // Une vitesse de 30 parcourt tout le texte en 3 min 30, quels que soient sa taille et le mode.
             pointsPerSecond = Double(needed.height) / 210
             placeFooter()
@@ -928,6 +1032,7 @@ struct SheetView: UIViewRepresentable {
         func setPlaying(_ playing: Bool) {
             // En plein défilement, toucher le bas de l'écran met en pause ou rappelle les commandes, jamais une suggestion.
             footer.view.isUserInteractionEnabled = !playing
+            noteHost.view.isUserInteractionEnabled = !playing
             if playing, link == nil {
                 accumulated = 0
                 // En fin de morceau, « Défiler » repart du début.
