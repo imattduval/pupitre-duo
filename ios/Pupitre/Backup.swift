@@ -196,7 +196,7 @@ final class Backup {
     }
 
     /// Nom de fichier simple seulement : la sauvegarde vient d'un dossier partagé, elle ne doit rien écrire ailleurs.
-    static func isSafeName(_ name: String) -> Bool {
+    nonisolated static func isSafeName(_ name: String) -> Bool {
         name.hasSuffix(".json") && !name.hasPrefix(".")
             && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
     }

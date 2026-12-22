@@ -20,6 +20,8 @@ struct Song: Codable, Identifiable, Equatable {
     var originalVoice: String?
     /// Note perso du morceau ; optionnelle pour que les fichiers écrits avant elle se relisent tels quels.
     var note: String?
+    /// Dernier changement de ton, vitesse, taille, voix ou note : la synchro garde le réglage le plus récent, pas celui du dernier appareil ouvert.
+    var settingsAt: Date?
 
     var id: String { url }
     var isReady: Bool { text != nil }
@@ -268,7 +270,8 @@ final class Library {
 
     private func saveHistory() {
         guard !isRetired else { return }
-        if let data = try? JSONEncoder().encode(HistoryFile(playedAt: playedAt, counts: playCounts, legacy: Array(legacy))) {
+        // Trié : écrit depuis un ensemble, l'ordre changerait à chaque fois et la synchro croirait à un changement.
+        if let data = try? JSONEncoder().encode(HistoryFile(playedAt: playedAt, counts: playCounts, legacy: legacy.sorted())) {
             try? data.write(to: historyFile, options: .atomic)
         }
     }
@@ -325,6 +328,13 @@ final class Library {
 
     func update(_ song: Song) {
         guard let index = songs.firstIndex(where: { $0.url == song.url }) else { return }
+        let old = songs[index]
+        var song = song
+        let settingsChanged = old.transpose != song.transpose || old.speed != song.speed || old.lyricsSpeed != song.lyricsSpeed
+            || old.chordsSpeed != song.chordsSpeed || old.scale != song.scale || old.note != song.note
+            || old.originalVoice != song.originalVoice
+        // La copie du lecteur peut porter une date plus ancienne : seul un vrai changement de réglage la renouvelle.
+        song.settingsAt = settingsChanged ? .now : old.settingsAt
         songs[index] = song
         save()
     }
@@ -334,6 +344,8 @@ final class Library {
         playedAt[song.url] = nil
         playCounts[song.url] = nil
         save()
+        // Sinon son compteur resterait dans le fichier et la synchro le croirait encore là.
+        saveHistory()
     }
 
     func neighbour(of song: Song, step: Int, in playlist: Playlist?) -> Song? {

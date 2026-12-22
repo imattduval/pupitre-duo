@@ -1,9 +1,10 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Feuille « Sauvegarde iCloud Drive » : choisir le dossier, sauvegarder, restaurer.
+/// Feuille « Réglages » : synchronisation iCloud entre appareils, puis sauvegarde dans un dossier (choisir, sauvegarder, restaurer).
 struct BackupView: View {
     @Environment(Backup.self) private var backup
+    @Environment(CloudSync.self) private var cloud: CloudSync?
     @Environment(\.dismiss) private var dismiss
     @State private var isPickingFolder = false
     @State private var isConfirmingRestore = false
@@ -20,6 +21,11 @@ struct BackupView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let cloud { cloudSection(cloud) }
+
+                    Text("Sauvegarde dans un dossier")
+                        .font(.title3.bold())
+                        .padding(.top, 12)
                     Text("Pupitre copie vos morceaux, listes et réglages dans le fichier « \(Backup.fileName) », dans le dossier d'iCloud Drive de votre choix, et le met à jour chaque fois que vous quittez l'app.")
                     Text("Si ce dossier contient déjà une sauvegarde, elle n'est remplacée qu'après une restauration ou une sauvegarde faite à la main.")
                         .font(.subheadline)
@@ -70,7 +76,7 @@ struct BackupView: View {
                 .padding(20)
             }
             .background(Palette.background)
-            .navigationTitle("Sauvegarde iCloud Drive")
+            .navigationTitle("Réglages")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -91,7 +97,7 @@ struct BackupView: View {
                 Button("Remplacer mes données", role: .destructive, action: restore)
                 Button("Annuler", role: .cancel) {}
             } message: {
-                Text("Les morceaux, listes, historique et réglages actuels seront remplacés par ceux de la sauvegarde\(backupDate). Cette action ne peut pas être annulée.")
+                Text("Les morceaux, listes, historique et réglages actuels seront remplacés par ceux de la sauvegarde\(backupDate). Cette action ne peut pas être annulée.\(cloud == nil ? "" : " Ton autre appareil n'est pas touché : la synchro te demandera ensuite quoi garder s'il a d'autres données.")")
             }
             .alert("Remplacer la sauvegarde\(backupDate) par les données de cet iPhone ?", isPresented: $isConfirmingSave) {
                 Button("Remplacer la sauvegarde", role: .destructive, action: save)
@@ -100,6 +106,80 @@ struct BackupView: View {
                 Text("La sauvegarde du dossier sera perdue. Cette action ne peut pas être annulée.")
             }
         }
+    }
+
+    /// En tête : la synchro est le moyen normal de retrouver ses données ; le dossier reste une copie à part.
+    @ViewBuilder
+    private func cloudSection(_ cloud: CloudSync) -> some View {
+        Text("Synchronisation iCloud")
+            .font(.title3.bold())
+        Text("Avec le même identifiant Apple, l'iPhone et l'iPad retrouvent les mêmes données, à l'ouverture et à la fermeture de l'app.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+
+        if let choice = cloud.pendingChoice {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Données trouvées sur ton autre appareil (\(choice.remoteDevice))")
+                    .font(.headline)
+                status(icon(for: choice.remoteDevice), choice.remoteDevice, choice.remoteSummary)
+                status(icon(for: cloud.deviceName), "Cet \(cloud.deviceName)", choice.localSummary)
+                Text("L'historique, les paroles chargées, les ambiances et le ton ou la vitesse de chaque morceau sont réunis dans tous les cas. Les favoris, playlists, concerts et À travailler viennent de l'appareil choisi.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                // Un seul choix : grisés pendant qu'il s'applique.
+                Group {
+                    bigButton("Garder celles de l'\(choice.remoteDevice)", icon: icon(for: choice.remoteDevice), filled: true) {
+                        Task { await cloud.resolve(keep: .remote) }
+                    }
+                    bigButton("Garder celles de cet \(cloud.deviceName)", icon: icon(for: cloud.deviceName), filled: true) {
+                        Task { await cloud.resolve(keep: .local) }
+                    }
+                }
+                .disabled(cloud.state == .syncing)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.panel, in: .rect(cornerRadius: 14))
+        }
+
+        VStack(alignment: .leading, spacing: 12) {
+            status("icloud", "État", cloudStatus(cloud))
+            if cloud.state != .unavailable {
+                // Sans autre appareil vu, « Activée » ne dit pas que rien ne passe de l'un à l'autre.
+                status(icon(for: cloud.seen?.name ?? (cloud.deviceName.hasPrefix("iPad") ? "iPhone" : "iPad")), "Autre appareil",
+                       cloud.seen.map { "Données de l'\($0.name) du " + $0.date.formatted(date: .abbreviated, time: .shortened) }
+                           ?? "Aucun autre appareil trouvé : vérifie que l'iPhone et l'iPad utilisent le même identifiant Apple, avec iCloud Drive activé pour Dm9.")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.panel, in: .rect(cornerRadius: 14))
+        // Jamais grisé : relancer sert aussi juste après s'être connecté à iCloud.
+        bigButton("Synchroniser maintenant", icon: "arrow.triangle.2.circlepath", filled: false) {
+            Task { await cloud.syncNow() }
+        }
+    }
+
+    private func cloudStatus(_ cloud: CloudSync) -> String {
+        switch cloud.state {
+        case .unavailable: "iCloud indisponible : connecte-toi à iCloud et active iCloud Drive pour Dm9 dans Réglages."
+        case .syncing: "Synchronisation en cours…"
+        case .needsChoice: "En attente de ton choix"
+        case .failed(let message): "Erreur : \(message)"
+        case .idle where cloud.isDeferred:
+            "Données reçues : elles s'afficheront quand le morceau, la page ou la feuille ouverte sera refermé."
+        case .idle where cloud.isWaitingForDownload:
+            "Téléchargement des données d'iCloud…"
+        case .idle:
+            cloud.lastSync.map {
+                "Activée · dernière synchro " + $0.formatted(date: Calendar.current.isDateInToday($0) ? .omitted : .abbreviated,
+                                                             time: .shortened)
+            } ?? "Activée"
+        }
+    }
+
+    private func icon(for device: String) -> String {
+        device.hasPrefix("iPad") ? "ipad" : "iphone"
     }
 
     private var backupDate: String {
@@ -116,7 +196,10 @@ struct BackupView: View {
         pickerError = nil
         do {
             restoredCount = try backup.restore()
+            // L'ancien état commun ne vaut plus : la restauration n'efface rien sur l'autre appareil sans ton choix.
+            cloud?.forgetBase()
             onRestored()
+            if let cloud { Task { await cloud.syncNow() } }
         } catch {
             // Le message lisible est déjà dans backup.lastError, affiché plus haut.
             restoredCount = nil

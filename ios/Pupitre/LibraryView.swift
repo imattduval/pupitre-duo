@@ -21,6 +21,9 @@ struct LibraryView: View {
     @Environment(Moods.self) private var moods
     @Environment(Backup.self) private var backup
     @Environment(BackupSheet.self) private var backupSheet
+    @Environment(CloudSync.self) private var cloud: CloudSync?
+    /// Cette fenêtre auprès de la synchro : chaque fenêtre de l'iPad retient ou libère la sienne.
+    @State private var cloudHolder = UUID()
     @State private var loader = UGLoader()
     @State private var query = ""
     @State private var results: [SearchResult] = []
@@ -58,6 +61,12 @@ struct LibraryView: View {
     private static let readyName = "Chargés"
     /// iPad : au-delà, le titre d'une ligne s'éloigne trop de son étoile.
     private static let readableWidth: CGFloat = 720
+
+    /// Morceau, navigateur, feuille, saisie ou chargement en cours : une synchro qui recrée l'écran les perdrait.
+    private var isBusy: Bool {
+        playing != nil || browsing != nil || loadingURL != nil || isManagingConcerts || isCreatingPlaylist
+            || pendingDeletion != nil || offline.state == .running
+    }
 
     private var isHistory: Bool { tab == .history }
     private var isMostPlayed: Bool { tab == .mostPlayed }
@@ -343,6 +352,11 @@ struct LibraryView: View {
             searched = false
             isSearchPresented = false
         }
+        // La synchro attend que tout soit refermé pour remplacer les fichiers : tout l'écran serait recréé.
+        // La synchro est créée après le premier affichage : elle compte aussi ce qui était déjà ouvert à son arrivée.
+        .onChange(of: cloud != nil && isBusy, initial: true) { _, busy in cloud?.setBusy(busy, for: cloudHolder) }
+        .onChange(of: cloud?.busyCheck) { cloud?.setBusy(cloud != nil && isBusy, for: cloudHolder) }
+        .onDisappear { cloud?.setBusy(false, for: cloudHolder) }
         .fullScreenCover(item: $playing, onDismiss: { resumesPlayer = false; openBlockedPage() }) { song in
             stores(PlayerView(song: song, playlist: current, resume: resumesPlayer, onSearch: { openSearch(from: $0) }))
                 .essaiFenetre()
@@ -979,7 +993,8 @@ struct LibraryView: View {
 
     /// Ce qui demande d'aller voir la sauvegarde ; l'icône des réglages change tant qu'il y en a.
     private var backupNote: String? {
-        backup.lastError ?? (backup.awaitsChoice ? "Automatique en pause : une sauvegarde attend ton choix." : nil)
+        if cloud?.state == .needsChoice { return "Synchro iCloud : les données de ton autre appareil attendent ton choix." }
+        return backup.lastError ?? (backup.awaitsChoice ? "Automatique en pause : une sauvegarde attend ton choix." : nil)
     }
 
     /// Une ligne de morceau : l'ouvrir d'un côté, l'étoile des favoris de l'autre, sans ouvrir le morceau.

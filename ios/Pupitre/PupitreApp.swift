@@ -12,9 +12,13 @@ struct PupitreApp: App {
     @State private var transitions = PlayTransitions()
     @State private var moods = Moods()
     @State private var backup = Backup()
+    /// Créée au premier affichage : ses rappels doivent toucher les stores installés, pas une copie de l'app.
+    @State private var cloud: CloudSync?
     /// Change après une restauration : toute la liste repart de zéro avec les stores relus.
     @State private var generation = 0
     @State private var backupSheet = BackupSheet()
+    /// La feuille du premier rendez-vous ne s'ouvre d'elle-même qu'une fois par lancement ; ensuite le bandeau de la liste suffit.
+    @State private var askedChoice = false
     @State private var moodTask: Task<Void, Never>?
     /// Morceaux déjà soumis au modèle depuis le lancement : un refus n'est pas retenté en boucle.
     @State private var moodsTried: Set<String> = []
@@ -35,9 +39,16 @@ struct PupitreApp: App {
                 .environment(moods)
                 .environment(backup)
                 .environment(backupSheet)
+                .environment(cloud)
                 // À la racine, hors de la liste recréée : la feuille reste ouverte et montre le résultat de la restauration.
                 .sheet(isPresented: $backupSheet.isShown) {
-                    BackupView(onRestored: reloadStores).environment(backup)
+                    BackupView(onRestored: reloadStores).environment(backup).environment(cloud)
+                }
+                // Premier rendez-vous avec l'autre appareil : les réglages s'ouvrent sur le choix, pas par-dessus un morceau.
+                .onChange(of: cloud?.state == .needsChoice && cloud?.isBusy == false) { _, asks in
+                    guard asks, !askedChoice else { return }
+                    askedChoice = true
+                    backupSheet.isShown = true
                 }
                 .preferredColorScheme(.dark)
                 .tint(Palette.chord)
@@ -47,24 +58,35 @@ struct PupitreApp: App {
                     myPlaylists.seedIfNeeded(from: library.playlists, library: library)
                     myPlaylists.importOldPins(concerts: concerts.all)
                     restartMoodAnalysis(active: scenePhase == .active)
+                    if cloud == nil { cloud = CloudSync(willReplaceLocalData: stopWriters, onLocalDataChanged: reloadStores) }
+                    // Pas encore au premier plan : le passage à .active lancera la synchro.
+                    if scenePhase == .active { Task { await cloud?.syncNow() } }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     UIApplication.shared.isIdleTimerDisabled = phase == .active
-                    // Quitter l'app met la sauvegarde à jour ; rien ne part sans dossier choisi ni pendant une pause.
-                    if phase == .background { backup.saveIfConfigured() }
+                    if phase == .background {
+                        // Quitter l'app met la sauvegarde à jour ; rien ne part sans dossier choisi ni pendant une pause.
+                        backup.saveIfConfigured()
+                        pushBeforeSuspension()
+                    }
+                    if phase == .active { Task { await cloud?.syncNow() } }
                     restartMoodAnalysis(active: phase == .active)
                 }
         }
     }
 
-    /// Après une restauration : chaque store relit les fichiers restaurés.
-    private func reloadStores() {
-        // Arrêtés d'abord : un chargement ou une analyse en cours réécrirait l'ancien état par-dessus.
+    /// Avant de remplacer les fichiers : un chargement ou une analyse en cours réécrirait l'ancien état par-dessus.
+    private func stopWriters() {
         offline.stop()
         moodTask?.cancel()
         moodTask = nil
         // Un chargement lancé depuis la liste ou le navigateur garde l'ancienne : elle ne doit plus rien écrire.
         library.isRetired = true
+    }
+
+    /// Après une restauration ou une synchro : chaque store relit les fichiers remplacés.
+    private func reloadStores() {
+        stopWriters()
         library = Library()
         workList = WorkList()
         concerts = Concerts()
@@ -77,8 +99,24 @@ struct PupitreApp: App {
         transitions = PlayTransitions()
         moods = Moods()
         moodsTried = []
+        // La liste recréée ferme ce qui était ouvert ; chaque fenêtre rend alors sa place dans la synchro (onDisappear).
         generation += 1
-        restartMoodAnalysis(active: scenePhase == .active)
+        // État lu en direct : la synchro appelle cette fonction depuis une copie de l'app où scenePhase est figé.
+        restartMoodAnalysis(active: UIApplication.shared.applicationState == .active)
+    }
+
+    /// iOS suspend l'app peu après la mise en arrière-plan : on demande le temps de finir l'envoi.
+    private func pushBeforeSuspension() {
+        guard let cloud else { return }
+        let task = BackgroundTask()
+        // Temps écoulé : rendre la main plutôt que de faire tuer l'app (écritures atomiques, l'envoi repartira au retour).
+        task.id = UIApplication.shared.beginBackgroundTask(withName: "Synchro iCloud") {
+            MainActor.assumeIsolated { task.end() }
+        }
+        Task {
+            await cloud.pushIfNeeded()
+            task.end()
+        }
     }
 
     /// Une seule analyse de fond, seulement au premier plan : arrêtée en quittant, relancée au retour.
@@ -128,6 +166,17 @@ extension View {
         #else
         self
         #endif
+    }
+}
+
+/// Une tâche d'arrière-plan rendue une seule fois : à la fin de l'envoi ou quand iOS reprend la main.
+@MainActor final class BackgroundTask {
+    var id = UIBackgroundTaskIdentifier.invalid
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 
