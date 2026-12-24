@@ -385,8 +385,6 @@ struct LibraryView: View {
             .environment(\.editMode, $editMode)
             // Nouvel onglet : liste reconstruite d'un coup, plus rapide que comparer 995 lignes une à une, et elle repart d'en haut.
             .id(listID)
-            // Sans ça, iOS laisse une grande marge vide au-dessus de la première section.
-            .contentMargins(.top, opened == nil ? nil : 8, for: .scrollContent)
             // Les dernières lignes remontent au-dessus du gros bouton « Rechercher » et de la carte de chargement.
             .contentMargins(.bottom, 84 + cardMargin, for: .scrollContent))
             .overlay(alignment: .trailing) {
@@ -471,6 +469,9 @@ struct LibraryView: View {
     /// Même cadre pour les deux listes.
     private func framed(_ list: some View) -> some View {
         list
+            // Sans ces deux réglages, iOS laisse un grand vide au-dessus de la première ligne et entre les blocs.
+            .contentMargins(.top, 8, for: .scrollContent)
+            .listSectionSpacing(14)
             // iPad : lignes de 720 points au plus, centrées sur l'écran comme les onglets ; le défilement garde toute la largeur.
             .contentMargins(.leading, isPad ? max(20, (listWidth + 46 - Self.readableWidth) / 2) : nil, for: .scrollContent)
             .contentMargins(.trailing, isPad ? max(20, (listWidth - 46 - Self.readableWidth) / 2) : nil, for: .scrollContent)
@@ -894,7 +895,7 @@ struct LibraryView: View {
         } else {
             // Concert dans l'ordre de la soirée, playlist triée par écoutes, ou trop courte pour des lettres.
             Section {
-                ForEach(scope) { row($0, detail: isSorted ? Text("\(plays($0)) ×") : nil) }
+                ForEach(scope) { row($0, detail: isSorted && plays($0) > 0 ? Text("\(plays($0)) ×") : nil) }
                     .onDelete { offsets in deleteRows(offsets.map { scope[$0] }) }
             }
         }
@@ -996,7 +997,9 @@ struct LibraryView: View {
     private static func dayTitle(_ day: Date) -> String {
         if Calendar.current.isDateInToday(day) { return "Aujourd'hui" }
         if Calendar.current.isDateInYesterday(day) { return "Hier" }
-        return day.formatted(.dateTime.weekday(.wide).day().month(.wide)).capitalized(with: Locale(identifier: "fr_FR"))
+        // Seule la première lettre : « Mardi 22 décembre ».
+        let text = day.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        return text.prefix(1).uppercased() + text.dropFirst()
     }
 
     private static let playTiers: [(title: String, range: ClosedRange<Int>)] = [
@@ -1150,6 +1153,7 @@ struct LibraryView: View {
             } label: {
                 HStack(spacing: 8) {
                     labels(title: song.title, artist: song.artist)
+                        .accessibilityHint(song.tint.map { "Couleur \($0.rawValue)" } ?? "")
                     if song.note?.isEmpty == false {
                         Image(systemName: "note.text")
                             .foregroundStyle(Palette.section)
@@ -1181,6 +1185,10 @@ struct LibraryView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(isFavorite ? "Retirer des favoris : \(song.title)" : "Ajouter aux favoris : \(song.title)")
         }
+        .listRowBackground(song.tint.map { tint in
+            // Bande pleine à gauche, fond teinté derrière : visible en faisant défiler vite, texte toujours lisible.
+            tint.color.opacity(0.32).overlay(alignment: .leading) { tint.color.frame(width: 7) }
+        })
     }
 
     /// En haut des favoris : de quoi les charger pour jouer sans réseau, puis où en est le chargement.

@@ -150,7 +150,7 @@ enum SyncMerge {
         let remoteWins: Bool
 
         /// Réglages d'un morceau : départagés par leur date (settingsAt), jamais par la dernière ouverture.
-        static let settings: Set<String> = ["transpose", "speed", "lyricsSpeed", "chordsSpeed", "scale", "note", "originalVoice"]
+        static let settings: Set<String> = ["transpose", "speed", "lyricsSpeed", "chordsSpeed", "scale", "note", "originalVoice", "color"]
         static let defaults: [String: Double] = ["transpose": 0, "speed": 30, "scale": 1.4]
 
         func value(_ b: Any?, _ l: Any?, _ r: Any?, _ path: [String]) -> Any? {

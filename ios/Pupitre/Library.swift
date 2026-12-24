@@ -20,7 +20,9 @@ struct Song: Codable, Identifiable, Equatable {
     var originalVoice: String?
     /// Note perso du morceau ; optionnelle pour que les fichiers écrits avant elle se relisent tels quels.
     var note: String?
-    /// Dernier changement de ton, vitesse, taille, voix ou note : la synchro garde le réglage le plus récent, pas celui du dernier appareil ouvert.
+    /// Nom d'une SongColor ; une couleur inconnue, venue d'une version plus récente, est gardée sans être montrée.
+    var color: String?
+    /// Dernier changement de ton, vitesse, taille, voix, note ou couleur : la synchro garde le réglage le plus récent, pas celui du dernier appareil ouvert.
     var settingsAt: Date?
 
     var id: String { url }
@@ -429,7 +431,7 @@ final class Library {
         var song = song
         let settingsChanged = old.transpose != song.transpose || old.speed != song.speed || old.lyricsSpeed != song.lyricsSpeed
             || old.chordsSpeed != song.chordsSpeed || old.scale != song.scale || old.note != song.note
-            || old.originalVoice != song.originalVoice
+            || old.originalVoice != song.originalVoice || old.color != song.color
         // La copie du lecteur peut porter une date plus ancienne : seul un vrai changement de réglage la renouvelle.
         song.settingsAt = settingsChanged ? .now : old.settingsAt
         songs[index] = song

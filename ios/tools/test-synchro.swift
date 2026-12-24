@@ -17,6 +17,7 @@ struct Song: Codable, Equatable {
     var scale: Double = 1.4
     var originalVoice: String?
     var note: String?
+    var color: String?
     var settingsAt: Date?
 }
 

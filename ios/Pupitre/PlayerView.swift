@@ -50,6 +50,7 @@ struct PlayerView: View {
     /// Accords et tonalité du morceau, relus seulement quand son texte change.
     @State private var keys = KeyFinder.Analysis(text: "")
     @State private var showsKeys = false
+    @State private var showsColors = false
 
     private var isLoading: Bool { asked != nil && loadStatus == .loading }
 
@@ -270,8 +271,15 @@ struct PlayerView: View {
     private func headerButtons(isClosed: Bool, showsSearch: Bool) -> some View {
         HStack(spacing: 0) {
             noteButton(side: false)
-            markButtons(side: false)
-            fileButton(side: false)
+            colorButton(side: false)
+            if isClosed {
+                // Écran fermé : la place d'un bouton de plus aurait été prise au titre.
+                favoriteButton(side: false)
+                moreMenu
+            } else {
+                markButtons(side: false)
+                fileButton(side: false)
+            }
             if showsSearch { iconButton("magnifyingglass", label: "Rechercher un morceau") { onSearch(song, nil) } }
             if isClosed { backButton }
         }
@@ -330,7 +338,10 @@ struct PlayerView: View {
             }
             speedStepper(valueWidth: 76)
             keyStepper(valueWidth: 76)
-            modeButton(height: Self.sideHeight)
+            HStack(spacing: 10) {
+                modeButton(height: Self.sideHeight)
+                colorButton(side: true).frame(width: 56)
+            }
             HStack(spacing: 10) {
                 markButtons(side: true)
                 fileButton(side: true)
@@ -445,9 +456,7 @@ struct PlayerView: View {
     /// Étoile « Mes favoris » puis drapeau « À travailler », toujours côte à côte, remplis et jaunes quand le morceau y est.
     @ViewBuilder
     private func markButtons(side: Bool) -> some View {
-        let isFavorite = favorites.contains(song.url)
-        markButton(isFavorite ? "star.fill" : Favorites.icon, isOn: isFavorite,
-                   label: isFavorite ? "Retirer de Mes favoris" : "Ajouter à Mes favoris", side: side, action: toggleFavorite)
+        favoriteButton(side: side)
         let isWork = workList.contains(song.url)
         markButton(isWork ? "flag.fill" : WorkList.icon, isOn: isWork,
                    label: isWork ? "Retirer de À travailler" : "Ajouter à À travailler", side: side, action: toggleWork)
@@ -466,6 +475,45 @@ struct PlayerView: View {
         .disabled(isLoading)
     }
 
+    private func favoriteButton(side: Bool) -> some View {
+        let isFavorite = favorites.contains(song.url)
+        return markButton(isFavorite ? "star.fill" : Favorites.icon, isOn: isFavorite,
+                          label: isFavorite ? "Retirer de Mes favoris" : "Ajouter à Mes favoris", side: side, action: toggleFavorite)
+    }
+
+    /// Une couleur pour retrouver le morceau d'un coup d'œil dans les listes ; le bouton prend la couleur choisie.
+    private func colorButton(side: Bool) -> some View {
+        markButton(song.tint == nil ? "paintpalette" : "circle.fill", isOn: false, tint: song.tint?.color,
+                   label: song.tint.map { "Couleur \($0.rawValue), changer" } ?? "Donner une couleur", side: side) {
+            controlsActivity += 1
+            showsColors = true
+        }
+        .popover(isPresented: $showsColors) {
+            SongColorPicker(selected: song.tint) { picked in
+                change { $0.color = picked?.rawValue }
+                showsColors = false
+            }
+        }
+        // Comme la note : la couleur irait au morceau chargé entre-temps.
+        .disabled(isLoading)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button(workList.contains(song.url) ? "Retirer de À travailler" : "Ajouter à À travailler",
+                   systemImage: workList.contains(song.url) ? "flag.fill" : WorkList.icon, action: toggleWork)
+            Button("Ranger dans une playlist", systemImage: "text.badge.plus") {
+                controlsActivity += 1
+                showsFiling = true
+            }
+            .disabled(isLoading)
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 44, height: 56).contentShape(.rect)
+        }
+        .foregroundStyle(workList.contains(song.url) ? Palette.chord : Color.primary)
+        .accessibilityLabel("À travailler et playlists")
+    }
+
     private func noteButton(side: Bool) -> some View {
         let hasNote = !(song.note ?? "").isEmpty
         return markButton("square.and.pencil", isOn: hasNote, label: hasNote ? "Modifier la note" : "Ajouter une note", side: side) {
@@ -477,8 +525,9 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private func markButton(_ icon: String, isOn: Bool, label: String, side: Bool, action: @escaping () -> Void) -> some View {
-        let tint = isOn ? Palette.chord : Color.primary
+    private func markButton(_ icon: String, isOn: Bool, tint: Color? = nil, label: String, side: Bool,
+                            action: @escaping () -> Void) -> some View {
+        let tint = tint ?? (isOn ? Palette.chord : Color.primary)
         if side {
             tile(icon, label: label, height: Self.sideHeight, tint: tint, action: action)
         } else {
