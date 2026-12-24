@@ -89,7 +89,8 @@ struct PlayerView: View {
                 }
                 SheetView(song: song, mode: mode, speed: shownSpeed, isPlaying: $isPlaying,
                           startOffset: resume ? SheetView.lastOffset : nil,
-                          topInset: 0,
+                          // Paysage fermé : la caméra cacherait la première ligne du morceau.
+                          topInset: isClosed && isWide ? 28 : 0,
                           sideInset: isClosed && isWide ? 8 : 16,
                           upNext: upNext.url == song.url ? upNext.rows : [],
                           note: song.note ?? "",
