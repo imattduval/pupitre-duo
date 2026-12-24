@@ -51,6 +51,28 @@ struct Playlist: Decodable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey { case name, ids }
 }
 
+/// Un morceau joué un jour donné, à l'heure de sa dernière écoute ce jour-là.
+struct HistoryEntry: Identifiable {
+    let song: Song
+    let date: Date
+    /// Jour et morceau : un morceau joué plusieurs jours a une ligne par jour, et la garde s'il est rejoué dans la journée.
+    let id: String
+
+    init(song: Song, date: Date) {
+        self.song = song
+        self.date = date
+        id = "\(Calendar.current.startOfDay(for: date).timeIntervalSinceReferenceDate)|\(song.url)"
+    }
+}
+
+struct HistoryDay: Identifiable {
+    /// Début du jour, heure locale.
+    let day: Date
+    let entries: [HistoryEntry]
+
+    var id: Date { day }
+}
+
 private struct Account: Decodable {
     struct Item: Decodable {
         let id: Int
@@ -82,15 +104,22 @@ final class Library {
         var legacy: [String]?
     }
     private var legacy: Set<String> = []
+    /// Toutes les écoutes de chaque lien. Fichier à part (ecoutes.json) : un appareil resté à l'ancienne version
+    /// réécrit historique.json sans les champs qu'il ne connaît pas.
+    @ObservationIgnored private var plays: [String: [Date]] = [:]
+    /// Fichier présent mais illisible : jamais écrasé au démarrage, mis de côté à la première écoute ou suppression.
+    @ObservationIgnored private var playsUnreadable = false
     /// Vrai après une restauration : un chargement encore en cours sur l'ancienne bibliothèque ne réécrit pas les fichiers restaurés.
     @ObservationIgnored var isRetired = false
     private let file: URL
     private let historyFile: URL
+    private let playsFile: URL
 
     init() {
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         file = folder.appending(path: "bibliotheque.json")
         historyFile = folder.appending(path: "historique.json")
+        playsFile = folder.appending(path: "ecoutes.json")
         var savedLegacy: [String]?
         if let data = try? Data(contentsOf: historyFile) {
             if let saved = try? JSONDecoder().decode(HistoryFile.self, from: data) {
@@ -103,6 +132,7 @@ final class Library {
                 playCounts = old.mapValues { _ in 1 }
             }
         }
+        loadPlays()
         if let data = try? Data(contentsOf: file),
            let saved = try? JSONDecoder().decode([Song].self, from: data) {
             songs = saved
@@ -121,6 +151,26 @@ final class Library {
         }
         loadAccount()
         refresh()
+        // Fuseau changé ou minuit passé, app ouverte : les jours et « Aujourd'hui » ne correspondent plus.
+        for name in [Notification.Name.NSSystemTimeZoneDidChange, .NSCalendarDayChanged] {
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                historyDays = makeHistoryDays()
+            }
+        }
+    }
+
+    private func loadPlays() {
+        if let data = try? Data(contentsOf: playsFile),
+           let saved = try? JSONDecoder().decode([String: [Date]].self, from: data) {
+            plays = saved
+        } else {
+            playsUnreadable = FileManager.default.fileExists(atPath: playsFile.path)
+        }
+        // Reprend les dates d'avant ce journal, et les écoutes venues d'un appareil resté à l'ancienne version.
+        let missing = playedAt.filter { url, date in plays[url]?.contains(date) != true }
+        for (url, date) in missing { plays[url, default: []].append(date) }
+        if !missing.isEmpty, !playsUnreadable { savePlays() }
     }
 
     /// La liste du compte UG (titres et liens, sans paroles). Les morceaux ne sont ajoutés
@@ -166,7 +216,10 @@ final class Library {
     private(set) var languagePlaylists: [Playlist] = []
     private(set) var history = Playlist(name: Library.historyName, ids: [], isHistory: true, keepsOrder: true)
     private(set) var mostPlayed = Playlist(name: Library.mostPlayedName, ids: [], keepsOrder: true)
+    /// Les jours d'écoute, du plus récent au plus ancien : un morceau rejoué reste aussi à ses dates précédentes.
+    private(set) var historyDays: [HistoryDay] = []
     @ObservationIgnored private var byID: [Int: Song] = [:]
+    @ObservationIgnored private var byURL: [String: Song] = [:]
     @ObservationIgnored private var scopes: [Playlist: [Song]] = [:]
 
     private func refresh() {
@@ -179,10 +232,12 @@ final class Library {
         for song in songs {
             if let id = song.tabID { byID[id] = song }
         }
+        byURL = Dictionary(songs.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         scopes = [:]
         decadePlaylists = makeDecadePlaylists()
         languagePlaylists = makeLanguagePlaylists()
         history = makeHistory()
+        historyDays = makeHistoryDays()
         mostPlayed = makeMostPlayed()
     }
 
@@ -247,6 +302,29 @@ final class Library {
         return Playlist(name: Self.historyName, ids: dated + undated, isHistory: true, keepsOrder: true)
     }
 
+    /// Le morceau d'une écoute : le lien exact, sinon le numéro UG (l'autre appareil peut avoir l'autre forme de lien).
+    private func playedSong(_ url: String) -> Song? {
+        byURL[url] ?? Song(url: url, title: "", artist: "").tabID.flatMap { byID[$0] }
+    }
+
+    /// Dans un jour, chaque morceau une seule fois, à l'heure de sa dernière écoute ce jour-là.
+    private func makeHistoryDays() -> [HistoryDay] {
+        let calendar = Calendar.current
+        var days: [Date: [String: Date]] = [:]
+        for (url, dates) in plays {
+            guard let song = playedSong(url) else { continue }
+            for date in dates {
+                let day = calendar.startOfDay(for: date)
+                days[day, default: [:]][song.url] = max(date, days[day]?[song.url] ?? date)
+            }
+        }
+        return days.sorted { $0.key > $1.key }.map { day, last in
+            HistoryDay(day: day, entries: last
+                .sorted { ($0.value, $0.key) > ($1.value, $1.key) }
+                .compactMap { url, date in byURL[url].map { HistoryEntry(song: $0, date: date) } })
+        }
+    }
+
     /// Les morceaux comptés depuis que l'app note les écoutes, du plus joué au moins joué ;
     /// à égalité, le plus récent d'abord.
     private func makeMostPlayed() -> Playlist {
@@ -261,11 +339,16 @@ final class Library {
     }
 
     func markPlayed(_ song: Song) {
-        playedAt[song.url] = .now
+        // La même date dans les deux fichiers : au chargement, une date de playedAt absente du journal y serait ajoutée.
+        let now = Date.now
+        playedAt[song.url] = now
         playCounts[song.url, default: 0] += 1
+        plays[song.url, default: []].append(now)
         history = makeHistory()
+        historyDays = makeHistoryDays()
         mostPlayed = makeMostPlayed()
         saveHistory()
+        savePlays()
     }
 
     private func saveHistory() {
@@ -273,6 +356,20 @@ final class Library {
         // Trié : écrit depuis un ensemble, l'ordre changerait à chaque fois et la synchro croirait à un changement.
         if let data = try? JSONEncoder().encode(HistoryFile(playedAt: playedAt, counts: playCounts, legacy: legacy.sorted())) {
             try? data.write(to: historyFile, options: .atomic)
+        }
+    }
+
+    private func savePlays() {
+        guard !isRetired else { return }
+        if playsUnreadable {
+            // Garde l'ancien fichier sous un autre nom ; s'il ne peut pas être déplacé, on n'écrit rien.
+            let aside = playsFile.appendingPathExtension("illisible")
+            try? FileManager.default.removeItem(at: aside)
+            guard (try? FileManager.default.moveItem(at: playsFile, to: aside)) != nil else { return }
+            playsUnreadable = false
+        }
+        if let data = try? JSONEncoder().encode(plays) {
+            try? data.write(to: playsFile, options: .atomic)
         }
     }
 
@@ -340,12 +437,17 @@ final class Library {
     }
 
     func remove(_ song: Song) {
+        // Sous toutes ses formes de lien, dates comprises : sinon le prochain chargement les remettrait dans le journal.
+        for url in Set(playedAt.keys).union(playCounts.keys).union(plays.keys) where url == song.url || playedSong(url)?.url == song.url {
+            playedAt[url] = nil
+            playCounts[url] = nil
+            plays[url] = nil
+        }
         songs.removeAll { $0.url == song.url }
-        playedAt[song.url] = nil
-        playCounts[song.url] = nil
         save()
         // Sinon son compteur resterait dans le fichier et la synchro le croirait encore là.
         saveHistory()
+        savePlays()
     }
 
     func neighbour(of song: Song, step: Int, in playlist: Playlist?) -> Song? {

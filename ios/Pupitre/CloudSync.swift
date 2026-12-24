@@ -26,7 +26,7 @@ final class CloudSync {
     private(set) var lastSync: Date?
     private(set) var pendingChoice: Choice?
     private(set) var seen: Seen?
-    /// Des données reçues attendent que rien ne soit ouvert : remplacer les fichiers recrée tout l'écran.
+    /// Des données reçues attendent que rien ne soit ouvert : un morceau ouvert garde sa copie et réécrirait l'ancien état.
     private(set) var isDeferred = false
     /// Le fichier de l'autre appareil se télécharge : rien n'est envoyé par-dessus avant de l'avoir lu.
     private(set) var isWaitingForDownload = false
@@ -147,7 +147,7 @@ final class CloudSync {
         await syncNow()
     }
 
-    /// Tenu par chaque fenêtre : remplacer les fichiers recrée tout l'écran et fermerait ce qui y est ouvert.
+    /// Tenu par chaque fenêtre : ce qui y est ouvert réécrirait l'ancien état par-dessus les fichiers remplacés.
     func setBusy(_ busy: Bool, for holder: UUID) {
         guard busy != busyHolders.contains(holder) else { return }
         if busy { busyHolders.insert(holder) } else { busyHolders.remove(holder) }

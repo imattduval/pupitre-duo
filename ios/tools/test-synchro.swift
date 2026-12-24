@@ -328,6 +328,48 @@ func snap(_ device: String, _ files: [String: String], modified: [String: Double
         precondition(decode(HistoryFile.self, crossed.files["historique.json"]).counts[a] == 13, "sans base : écoutes sans doubler")
         precondition(SyncMerge.same("mes-playlists.json", #"{"pinned":["x","y"]}"#, #"{"pinned":["y","x"]}"#), "épingles : l'ordre ne compte pas")
 
+        // MARK: Journal des écoutes (ecoutes.json)
+        func plays(_ s: SyncSnapshot) -> [String: [Date]] { decode([String: [Date]].self, s.files["ecoutes.json"]) }
+        func journal(_ device: String, _ dates: [String: [Double]], modified: Double) -> SyncSnapshot {
+            snap(device, ["ecoutes.json": json(dates.mapValues { $0.map(t) })], modified: ["ecoutes.json": modified])
+        }
+        let noJournal = snap("iPad", ["historique.json": json(HistoryFile(playedAt: [a: t(900)], counts: [a: 9]))], modified: ["historique.json": 900])
+        let phonePlays = journal("iPhone", [a: [100, 200.25], b: [150]], modified: 1000)
+        // Au premier rendez-vous, dates en commun comptées une fois ; les deux formes de lien restent côte à côte, comme dans l'historique.
+        let padPlays = journal("iPad", [a: [200.25, 300], aOther: [250], c: [50]], modified: 2000)
+        let union = [a: [t(100), t(200.25), t(300)], aOther: [t(250)], b: [t(150)], c: [t(50)]]
+        for preference in [SyncMerge.Preference.newest, .local, .remote] {
+            precondition(plays(SyncMerge.merge(local: phonePlays, remote: padPlays, preference: preference)) == union, "écoutes unies (\(preference))")
+        }
+        precondition(SyncMerge.conflicts(local: phonePlays, remote: padPlays).isEmpty, "écoutes : jamais une question")
+        // Idempotence, et les deux appareils retombent sur le même journal.
+        let united = SyncMerge.merge3(base: nil, local: phonePlays, remote: padPlays)
+        precondition(plays(united) == union, "sans base : union")
+        for again in [phonePlays, padPlays, united] {
+            precondition(SyncMerge.merge3(base: nil, local: united, remote: again).files == united.files, "écoutes : refusionner ne change rien")
+        }
+        precondition(plays(SyncMerge.merge3(base: nil, local: padPlays, remote: phonePlays)) == union, "écoutes : même résultat dans l'autre sens")
+        // Fichier absent d'un côté (ancienne version) : jamais une suppression, même si l'état commun l'avait.
+        for base in [nil, phonePlays] {
+            precondition(SyncMerge.merge3(base: base, local: phonePlays, remote: noJournal).files["ecoutes.json"] == phonePlays.files["ecoutes.json"]
+                         && SyncMerge.merge3(base: base, local: noJournal, remote: phonePlays).files["ecoutes.json"] == phonePlays.files["ecoutes.json"],
+                         "journal absent d'un côté : gardé")
+        }
+        // Morceau supprimé ici, inchangé là-bas : ses dates partent, dans les deux sens ; les écoutes des autres morceaux restent.
+        let phoneRemoved = journal("iPhone", [a: [100, 200.25, 400]], modified: 1100)
+        let padSince = journal("iPad", [a: [100, 200.25, 500], b: [150]], modified: 1200)
+        for (mine, theirs) in [(phoneRemoved, padSince), (padSince, phoneRemoved)] {
+            precondition(plays(SyncMerge.merge3(base: phonePlays, local: mine, remote: theirs)) == [a: [t(100), t(200.25), t(400), t(500)]],
+                         "morceau supprimé : dates retirées, écoutes des deux côtés réunies")
+        }
+        // Supprimé ici mais rejoué là-bas : le changement l'emporte, comme pour l'historique.
+        let padReplays = journal("iPad", [a: [100, 200.25], b: [150, 600]], modified: 1200)
+        precondition(plays(SyncMerge.merge3(base: phonePlays, local: phoneRemoved, remote: padReplays))[b] == [t(150), t(600)], "supprimé et rejoué : gardé")
+        // Journal reparti de zéro ici (fichier illisible mis de côté) : l'état commun ne fait pas passer ses dates manquantes pour des retraits.
+        let restarted = journal("iPhone", [a: [200.25], b: [150]], modified: 3000)
+        precondition(plays(SyncMerge.merge3(base: phonePlays, local: restarted, remote: phonePlays)) == [a: [t(100), t(200.25)], b: [t(150)]],
+                     "journal reparti de zéro : dates retrouvées")
+
         // Appareil neuf : rien de l'utilisateur (copies des playlists UG seulement).
         let fresh = snap("iPad", ["bibliotheque.json": json([Song(url: a, title: "Avril", artist: "X")]),
                                   "historique.json": json(HistoryFile(playedAt: [:], counts: [:], legacy: [])),

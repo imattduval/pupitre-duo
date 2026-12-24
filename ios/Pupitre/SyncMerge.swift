@@ -19,7 +19,7 @@ struct SyncSnapshot: Codable, Equatable {
 /// Tout passe par JSONSerialization : un champ ou un fichier que cette version ne connaît pas traverse sans perte.
 enum SyncMerge {
     /// Fichiers fusionnés élément par élément (jamais de perte) ; les autres suivent « le plus récent l'emporte » ou le choix de l'utilisateur.
-    static let mergeable: Set<String> = ["bibliotheque.json", "historique.json", "ambiances.json", "enchainements.json"]
+    static let mergeable: Set<String> = ["bibliotheque.json", "historique.json", "ecoutes.json", "ambiances.json", "enchainements.json"]
 
     enum Preference: Equatable { case newest, local, remote }
 
@@ -155,6 +155,12 @@ enum SyncMerge {
 
         func value(_ b: Any?, _ l: Any?, _ r: Any?, _ path: [String]) -> Any? {
             if equal(l, r) { return l }
+            // Journal des écoutes : un morceau présent des deux côtés garde toutes ses dates, même si un côté est reparti d'un fichier neuf ;
+            // seul un morceau absent en entier suit la règle des suppressions.
+            if name == "ecoutes.json" {
+                if path.isEmpty, let l = l as? [String: Any], let r = r as? [String: Any] { return object(b as? [String: Any], l, r, path) }
+                if let l = l as? [NSNumber], let r = r as? [NSNumber] { return Set(l + r).sorted { $0.doubleValue < $1.doubleValue } }
+            }
             if equal(l, b) { return r }
             if equal(r, b) { return l }
             // Changé d'un côté, retiré de l'autre : le changement l'emporte, rien ne se perd.

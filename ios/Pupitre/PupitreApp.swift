@@ -14,7 +14,7 @@ struct PupitreApp: App {
     @State private var backup = Backup()
     /// Créée au premier affichage : ses rappels doivent toucher les stores installés, pas une copie de l'app.
     @State private var cloud: CloudSync?
-    /// Change après une restauration : toute la liste repart de zéro avec les stores relus.
+    /// Change après une restauration : toute la liste repart de zéro. Une synchro ne la recrée pas : elle perdrait sa position et la recherche.
     @State private var generation = 0
     @State private var backupSheet = BackupSheet()
     /// La feuille du premier rendez-vous ne s'ouvre d'elle-même qu'une fois par lancement ; ensuite le bandeau de la liste suffit.
@@ -42,7 +42,7 @@ struct PupitreApp: App {
                 .environment(cloud)
                 // À la racine, hors de la liste recréée : la feuille reste ouverte et montre le résultat de la restauration.
                 .sheet(isPresented: $backupSheet.isShown) {
-                    BackupView(onRestored: reloadStores).environment(backup).environment(cloud)
+                    BackupView(onRestored: { reloadStores(); generation += 1 }).environment(backup).environment(cloud)
                 }
                 // Premier rendez-vous avec l'autre appareil : les réglages s'ouvrent sur le choix, pas par-dessus un morceau.
                 .onChange(of: cloud?.state == .needsChoice && cloud?.isBusy == false) { _, asks in
@@ -58,7 +58,14 @@ struct PupitreApp: App {
                     myPlaylists.seedIfNeeded(from: library.playlists, library: library)
                     myPlaylists.importOldPins(concerts: concerts.all)
                     restartMoodAnalysis(active: scenePhase == .active)
-                    if cloud == nil { cloud = CloudSync(willReplaceLocalData: stopWriters, onLocalDataChanged: reloadStores) }
+                    if cloud == nil {
+                        cloud = CloudSync(willReplaceLocalData: stopWriters, onLocalDataChanged: {
+                            reloadStores()
+                            // Seul le choix du premier rendez-vous passe avec un morceau ouvert (autre fenêtre de l'iPad) :
+                            // on le referme, sinon sa copie réécrirait l'ancien état.
+                            if cloud?.isBusy == true { generation += 1 }
+                        })
+                    }
                     // Pas encore au premier plan : le passage à .active lancera la synchro.
                     if scenePhase == .active { Task { await cloud?.syncNow() } }
                 }
@@ -99,8 +106,6 @@ struct PupitreApp: App {
         transitions = PlayTransitions()
         moods = Moods()
         moodsTried = []
-        // La liste recréée ferme ce qui était ouvert ; chaque fenêtre rend alors sa place dans la synchro (onDisappear).
-        generation += 1
         // État lu en direct : la synchro appelle cette fonction depuis une copie de l'app où scenePhase est figé.
         restartMoodAnalysis(active: UIApplication.shared.applicationState == .active)
     }
