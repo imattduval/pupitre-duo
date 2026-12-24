@@ -406,7 +406,7 @@ struct LibraryView: View {
                     if offline.state != .idle {
                         offlineBanner
                             .padding(.horizontal, 16).padding(.vertical, 4)
-                            .frame(maxWidth: isPad ? Self.readableWidth : .infinity)
+                            .frame(maxWidth: isPad ? Self.readableWidth : .infinity, alignment: .leading)
                             .background(Palette.panel, in: .rect(cornerRadius: 16))
                             .padding(.horizontal, 16).padding(.bottom, 8)
                             .frame(maxWidth: .infinity)
