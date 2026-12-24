@@ -491,7 +491,7 @@ struct PlayerView: View {
         }
         .popover(isPresented: $showsColors) {
             SongColorPicker(selected: song.tint) { picked in
-                change { $0.color = picked?.rawValue }
+                change { $0.color = picked?.rawValue ?? "" }
                 showsColors = false
             }
         }

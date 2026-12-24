@@ -161,8 +161,8 @@ enum SyncMerge {
                 if path.isEmpty, let l = l as? [String: Any], let r = r as? [String: Any] { return object(b as? [String: Any], l, r, path) }
                 if let l = l as? [NSNumber], let r = r as? [NSNumber] { return Set(l + r).sorted { $0.doubleValue < $1.doubleValue } }
             }
-            if equal(l, b) { return r }
-            if equal(r, b) { return l }
+            if equal(l, b) { return keepingColors(r, of: l, path) }
+            if equal(r, b) { return keepingColors(l, of: r, path) }
             // Changé d'un côté, retiré de l'autre : le changement l'emporte, rien ne se perd.
             guard let l, let r else { return l ?? r }
             if isCounter(path) { return count(b, l, r) }
@@ -171,6 +171,19 @@ enum SyncMerge {
             if let l = l as? [String: Any], let r = r as? [String: Any] { return object(b as? [String: Any], l, r, path) }
             if let l = l as? [Any], let r = r as? [Any] { return list(b as? [Any], l, r, path) }
             return remoteWins ? r : l
+        }
+
+        /// Une app plus ancienne réécrit ses morceaux sans leur couleur : absente ne veut pas dire enlevée. Enlevée exprès, elle vaut "".
+        private func keepingColors(_ winner: Any?, of other: Any?, _ path: [String]) -> Any? {
+            guard name == "bibliotheque.json" else { return winner }
+            if path.isEmpty, let songs = winner as? [Any], let keys = keyed(songs), let others = (other as? [Any]).flatMap(keyed) {
+                let known = Dictionary(others, uniquingKeysWith: { first, _ in first })
+                return keys.map { keepingColors($0.1, of: known[$0.0], [$0.0]) ?? $0.1 }
+            }
+            guard path.count == 1, var song = winner as? [String: Any], song["color"] == nil,
+                  let color = (other as? [String: Any])?["color"] else { return winner }
+            song["color"] = color
+            return song
         }
 
         private func object(_ b: [String: Any]?, _ l: [String: Any], _ r: [String: Any], _ path: [String]) -> [String: Any] {
@@ -199,6 +212,8 @@ enum SyncMerge {
         private func setting(_ key: String, _ b: [String: Any]?, _ l: [String: Any], _ r: [String: Any]) -> Any? {
             let (lv, rv, bv) = (l[key], r[key], b?[key])
             if equal(lv, rv) { return lv }
+            // Même règle que keepingColors, quand les deux côtés ont changé.
+            if key == "color", (lv == nil) != (rv == nil) { return lv ?? rv }
             if equal(lv, bv) { return rv }
             if equal(rv, bv) { return lv }
             if l["settingsAt"] != nil || r["settingsAt"] != nil {

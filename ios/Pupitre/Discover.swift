@@ -88,6 +88,8 @@ struct LibraryIndex {
     private(set) var searchFailure: (error: LoadError, page: URL?)?
     /// Une page d'UG est ouverte pour une vérification : la synchro ne doit pas recréer l'écran.
     var isPageOpen = false
+    /// L'alerte « Enregistrer comme playlist » : ni morceau par-dessus, ni synchro pendant qu'elle est ouverte.
+    var isConfirmingPlaylist = false
 
     private var saved = Saved()
     /// Seulement ce qui diffère du cache : en cours, ou raté.

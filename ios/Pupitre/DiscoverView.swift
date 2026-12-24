@@ -14,7 +14,6 @@ struct DiscoverView: View {
     /// Ajoutés pendant cette visite : ils gardent leur place dans « Pour toi », avec la coche.
     @State private var added: Set<String> = []
     @State private var page: BrowserTarget?
-    @State private var isConfirmingPlaylist = false
 
     private static let home = URL(string: "https://www.ultimate-guitar.com/")!
     private static let french = Locale(identifier: "fr_FR")
@@ -199,9 +198,9 @@ struct DiscoverView: View {
         if myPlaylists.lists.contains(where: { $0.name == name }) {
             actionLabel("Enregistrée dans tes playlists", "checkmark")
         } else {
-            Button { isConfirmingPlaylist = true } label: { actionLabel("Enregistrer comme playlist", "text.badge.plus") }
+            Button { discover.isConfirmingPlaylist = true } label: { actionLabel("Enregistrer comme playlist", "text.badge.plus") }
                 .buttonStyle(.plain)
-                .alert("Enregistrer « \(name) » ?", isPresented: $isConfirmingPlaylist) {
+                .alert("Enregistrer « \(name) » ?", isPresented: Binding(get: { discover.isConfirmingPlaylist }, set: { discover.isConfirmingPlaylist = $0 })) {
                     Button("Enregistrer") { savePlaylist(name, saved.tabs, index) }
                     Button("Annuler", role: .cancel) {}
                 } message: {
@@ -240,6 +239,8 @@ struct DiscoverView: View {
         HStack(spacing: 0) {
             Button {
                 // Une autre version est déjà dans la bibliothèque : on ouvre celle-là, avec ses réglages.
+                // Ouvert par erreur, il reste dans la liste, coché, au retour.
+                if saved == nil { added.insert(LibraryIndex.key(tab)) }
                 open(saved.map { TabInfo($0) } ?? tab)
             } label: {
                 HStack(spacing: 12) {

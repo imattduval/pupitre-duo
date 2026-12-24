@@ -250,6 +250,23 @@ func snap(_ device: String, _ files: [String: String], modified: [String: Double
         precondition(decode([Song].self, SyncMerge.merge(local: duoDated, remote: padSong, preference: .remote).files["bibliotheque.json"])[0].transpose == 3,
                      "sans date, jamais par-dessus un réglage daté")
 
+        // MARK: Couleur d'un morceau, avec un appareil resté à une version qui ne la connaît pas
+        func colored(_ color: String?, _ at: Double) -> SyncSnapshot {
+            snap("iPhone", ["bibliotheque.json": json([Song(url: a, title: "Avril", artist: "X", color: color, settingsAt: t(at))])], modified: ["bibliotheque.json": at])
+        }
+        func color(_ base: SyncSnapshot?, _ l: SyncSnapshot, _ r: SyncSnapshot) -> String? {
+            decode([Song].self, SyncMerge.merge3(base: base, local: l, remote: r).files["bibliotheque.json"])[0].color
+        }
+        precondition(color(colored("bleu", 100), colored("bleu", 100), colored(nil, 100)) == "bleu", "l'ancienne version ne connaît pas la couleur : gardée")
+        precondition(color(colored("bleu", 100), colored(nil, 100), colored("bleu", 100)) == "bleu", "idem dans l'autre sens")
+        precondition(color(colored("bleu", 100), colored("rouge", 300), colored(nil, 200)) == "rouge", "idem quand les deux côtés ont changé")
+        precondition(color(colored("bleu", 100), colored("", 200), colored("bleu", 100)) == "", "enlevée exprès")
+        precondition(color(colored("bleu", 100), colored("", 200), colored(nil, 100)) == "", "enlevée exprès, face à l'ancienne version")
+        precondition(color(colored("bleu", 100), colored("rouge", 200), colored("vert", 300)) == "vert", "la plus récente l'emporte")
+        // Un morceau coloré supprimé sur un appareil reste supprimé.
+        let emptied = snap("iPhone", ["bibliotheque.json": json([Song]())], modified: ["bibliotheque.json": 200])
+        precondition(decode([Song].self, SyncMerge.merge3(base: colored("bleu", 100), local: emptied, remote: colored("bleu", 100)).files["bibliotheque.json"]).isEmpty, "supprimé, pas ramené par sa couleur")
+
         // MARK: Fusion à trois (base = dernier état commun)
         let concertID = UUID()
         let base = snap("iPhone", [

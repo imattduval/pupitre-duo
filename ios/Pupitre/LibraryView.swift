@@ -33,6 +33,8 @@ struct LibraryView: View {
     @State private var searchedText: String?
     /// Pourquoi la dernière recherche UG n'a rien donné ; nil si UG a répondu.
     @State private var searchProblem: LoadingCard.Status?
+    /// Recherche UG en cours.
+    @State private var askedText: String?
     @State private var isSearching = false
     /// Change quand la liste de recherche doit repartir d'en haut.
     @State private var searchTurn = 0
@@ -81,14 +83,14 @@ struct LibraryView: View {
     /// Pas la recherche : elle garde texte, résultats et position, et laissée ouverte elle bloquerait la synchro sans fin.
     private var isBusy: Bool {
         playing != nil || browsing != nil || loadingURL != nil || isManagingConcerts || pendingSong != nil || isCreatingPlaylist
-            || pendingDeletion != nil || offline.state == .running || discover.isPageOpen
+            || pendingDeletion != nil || offline.state == .running || discover.isPageOpen || discover.isConfirmingPlaylist
     }
 
     private var loadingURL: String? { loadStatus == .loading ? asked?.url : nil }
     /// Quelque chose recouvre la liste : un morceau qui arrive ne doit pas s'ouvrir par-dessus.
     private var isCovered: Bool {
         playing != nil || browsing != nil || isManagingConcerts || isCreatingPlaylist || pendingDeletion != nil
-            || backupSheet.isShown || discover.isPageOpen
+            || backupSheet.isShown || discover.isPageOpen || discover.isConfirmingPlaylist
     }
     /// Place laissée en bas des listes par la carte de chargement.
     private var cardMargin: CGFloat { asked == nil ? 0 : cardHeight + 12 }
@@ -348,7 +350,7 @@ struct LibraryView: View {
         .onChange(of: cloud?.busyCheck) { cloud?.setBusy(cloud != nil && isBusy, for: cloudHolder) }
         .onDisappear { cloud?.setBusy(false, for: cloudHolder) }
         .fullScreenCover(item: $playing, onDismiss: { resumesPlayer = false }) { song in
-            stores(PlayerView(song: song, playlist: showsSearchHistory ? library.history : current, resume: resumesPlayer, onSearch: { openSearch(from: $0, another: $1) }))
+            stores(PlayerView(song: song, playlist: current, resume: resumesPlayer, onSearch: { openSearch(from: $0, another: $1) }))
                 .essaiFenetre()
         }
         .sheet(item: $browsing) { target in
@@ -398,7 +400,19 @@ struct LibraryView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 tabBar
-                if let opened { openedBar(opened) }
+                if let opened {
+                    openedBar(opened)
+                    // Sous la barre, et non en tête de liste : lancé en bas d'une longue playlist, le bandeau serait hors de vue.
+                    if offline.state != .idle {
+                        offlineBanner
+                            .padding(.horizontal, 16).padding(.vertical, 4)
+                            .frame(maxWidth: isPad ? Self.readableWidth : .infinity)
+                            .background(Palette.panel, in: .rect(cornerRadius: 16))
+                            .padding(.horizontal, 16).padding(.bottom, 8)
+                            .frame(maxWidth: .infinity)
+                            .background(Palette.background)
+                    }
+                }
             }
         }
         .overlay {
@@ -1196,7 +1210,7 @@ struct LibraryView: View {
     @ViewBuilder
     private var offlineSection: some View {
         if offline.state != .idle {
-            Section { offlineBanner }
+            if opened == nil { Section { offlineBanner } }
         } else if tab == .favorites {
             let missing = scope.filter { !$0.isReady }
             if !missing.isEmpty {
@@ -1305,7 +1319,10 @@ struct LibraryView: View {
 
     private func search() async {
         let text = searchText
-        guard !text.isEmpty else { return }
+        // Validée au clavier juste avant la recherche automatique : une seule demande à UG, une seule arrivée de résultats.
+        guard !text.isEmpty, askedText != text else { return }
+        askedText = text
+        defer { if askedText == text { askedText = nil } }
         isSearching = true
         searchProblem = nil
         do {
