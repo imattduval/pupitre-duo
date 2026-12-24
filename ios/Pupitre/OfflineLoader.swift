@@ -82,15 +82,17 @@ final class OfflineLoader {
         var failuresInARow = 0
         while let song = pending.first {
             if library.song(matching: song.url)?.isReady == false {
-                // L'écart compte depuis la dernière demande, même annulée : une pause puis Reprendre ne l'abrège pas.
+                // L'écart compte depuis la fin de la dernière demande, même annulée : ni une pause puis Reprendre, ni un morceau
+                // touché entre-temps, après lequel la page est redemandée, ne l'abrègent.
                 if let lastAsked {
                     try? await Task.sleep(until: lastAsked + .seconds(4), clock: .continuous)
                     guard !Task.isCancelled else { return }
                 }
-                lastAsked = .now
                 currentURL = song.url
                 do {
-                    let loaded = try await loader.song(at: song.url)
+                    defer { lastAsked = .now }
+                    // Cède la page à un morceau touché, puis reprend sans erreur.
+                    let loaded = try await loader.song(at: song.url, inBackground: true)
                     // Arrêté pendant le chargement (restauration) : l'ancienne bibliothèque ne réécrit pas le fichier restauré ; une pause garde le morceau.
                     guard !Task.isCancelled || state == .paused else { return }
                     // Supprimé pendant le chargement : il ne doit pas revenir.
@@ -102,18 +104,19 @@ final class OfflineLoader {
                     }
                     failuresInARow = 0
                 } catch {
-                    guard !Task.isCancelled else { return }
-                    if (error as? LoadError) == .needsBrowser {
+                    // Avant le test d'annulation : UGLoader.onBlocked vient de mettre en pause, le bandeau doit quand même proposer la page.
+                    if (error as? LoadError) == .needsBrowser, state != .idle {
                         blockedURL = URL(string: song.url)
                         halt(.blocked)
                         return
                     }
+                    guard !Task.isCancelled else { return }
                     failed += 1
                     skipped.append(song)
                     pending.removeFirst()
                     currentURL = nil
-                    // Les tabs interactives échouent toujours ; deux autres échecs de suite : UG refuse peut-être sans le dire.
-                    if song.type?.contains("Chords") ?? true { failuresInARow += 1 }
+                    // Une tab interactive a répondu, sans paroles en texte ; deux autres échecs de suite : UG refuse peut-être sans le dire.
+                    if (error as? LoadError) != .noText { failuresInARow += 1 }
                     if failuresInARow >= 2, !pending.isEmpty {
                         blockedURL = URL(string: song.url)
                         halt(.blocked)

@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Les cinq onglets du haut ; le texte affiché sert aussi de valeur retenue.
+/// Les six onglets du haut ; le texte affiché sert aussi de valeur retenue.
 enum LibraryTab: String, CaseIterable {
     case library = "Bibliothèque"
     case history = "Historique"
     case mostPlayed = "Plus joués"
     case favorites = "Favoris"
     case playlists = "Playlists"
+    case discover = "Découvrir"
 }
 
 struct LibraryView: View {
@@ -19,6 +20,7 @@ struct LibraryView: View {
     @Environment(MyPlaylists.self) private var myPlaylists
     @Environment(PlayTransitions.self) private var transitions
     @Environment(Moods.self) private var moods
+    @Environment(Discover.self) private var discover
     @Environment(Backup.self) private var backup
     @Environment(BackupSheet.self) private var backupSheet
     @Environment(CloudSync.self) private var cloud: CloudSync?
@@ -29,6 +31,8 @@ struct LibraryView: View {
     @State private var results: [SearchResult] = []
     /// Texte dont les résultats UG sont affichés ; nil tant qu'aucune recherche n'a abouti.
     @State private var searchedText: String?
+    /// Pourquoi la dernière recherche UG n'a rien donné ; nil si UG a répondu.
+    @State private var searchProblem: LoadingCard.Status?
     @State private var isSearching = false
     /// Change quand la liste de recherche doit repartir d'en haut.
     @State private var searchTurn = 0
@@ -38,7 +42,11 @@ struct LibraryView: View {
     /// Ouverture du lecteur ; nil quand il se ferme pour une nouvelle recherche, que son retour ne doit pas vider.
     @State private var playerOpenedAt: ContinuousClock.Instant?
     @State private var browsing: BrowserTarget?
-    @State private var loadingURL: String?
+    /// Le morceau demandé à UG ; après un échec, il reste dans la carte du bas pour réessayer.
+    @State private var asked: TabInfo?
+    @State private var loadStatus = LoadingCard.Status.loading
+    @State private var openTask: Task<Void, Never>?
+    @State private var cardHeight: CGFloat = 0
     @State private var message: String?
 
     @State private var activeLetter: String?
@@ -48,7 +56,6 @@ struct LibraryView: View {
     @State private var isSearchPresented = false
     @State private var isManagingConcerts = false
     @State private var pendingSong: Song?
-    @State private var hasShownBlockedPage = false
     /// Filtre de la Bibliothèque : vide pour tout, `readyName`, ou le nom d'une liste par décennie ou par langue.
     @State private var filterName = ""
     @State private var editMode: EditMode = .inactive
@@ -61,6 +68,7 @@ struct LibraryView: View {
     @State private var listWidth: CGFloat = 0
     @FocusState private var isSearchFocused: Bool
     @AppStorage("liste.onglet") private var tab: LibraryTab = .library
+    @AppStorage("playlists.plusJoues") private var sortsByPlays = false
     /// Entrée ouverte dans l'onglet Playlists (clé de MyPlaylists) ; vide = la liste des playlists.
     /// Même réglage qu'avant (sauvegardé avec le reste) : un ancien nom de playlist ne correspond à aucune clé et ouvre la liste.
     @AppStorage("playlist.ouverte") private var openedKey = ""
@@ -73,8 +81,17 @@ struct LibraryView: View {
     /// Pas la recherche : elle garde texte, résultats et position, et laissée ouverte elle bloquerait la synchro sans fin.
     private var isBusy: Bool {
         playing != nil || browsing != nil || loadingURL != nil || isManagingConcerts || pendingSong != nil || isCreatingPlaylist
-            || pendingDeletion != nil || offline.state == .running
+            || pendingDeletion != nil || offline.state == .running || discover.isPageOpen
     }
+
+    private var loadingURL: String? { loadStatus == .loading ? asked?.url : nil }
+    /// Quelque chose recouvre la liste : un morceau qui arrive ne doit pas s'ouvrir par-dessus.
+    private var isCovered: Bool {
+        playing != nil || browsing != nil || isManagingConcerts || isCreatingPlaylist || pendingDeletion != nil
+            || backupSheet.isShown || discover.isPageOpen
+    }
+    /// Place laissée en bas des listes par la carte de chargement.
+    private var cardMargin: CGFloat { asked == nil ? 0 : cardHeight + 12 }
 
     private var isEditing: Bool { editMode.isEditing }
 
@@ -87,7 +104,7 @@ struct LibraryView: View {
 
     /// L'entrée ouverte ; nil = la liste des playlists, aussi quand l'entrée a été supprimée entre-temps.
     private var opened: Entry? { tab == .playlists ? entry(openedKey) : nil }
-    private var showsIndex: Bool { tab == .playlists && opened == nil }
+    private var showsIndex: Bool { tab == .discover || (tab == .playlists && opened == nil) }
 
     /// L'historique, les favoris et les listes se relisent à chaque fois : ils changent pendant qu'on joue.
     private var current: Playlist? {
@@ -98,10 +115,20 @@ struct LibraryView: View {
         case .history: return library.history
         case .mostPlayed: return library.mostPlayed
         case .favorites: return favoriteSongs.playlist(in: library)
-        case .playlists: return playlist(forKey: openedKey)
+        case .playlists:
+            guard let list = playlist(forKey: openedKey), sortsByPlays, !list.keepsOrder else { return playlist(forKey: openedKey) }
+            // À égalité d'écoutes, l'ordre alphabétique reste.
+            let ids = library.songs(in: list).enumerated()
+                .sorted { (plays($0.element), $1.offset) > (plays($1.element), $0.offset) }
+                .compactMap(\.element.tabID)
+            return Playlist(name: list.name, ids: ids, keepsOrder: true)
+        case .discover: return nil
         }
     }
-    /// Vide sur la liste des playlists : sans entrée ouverte, il n'y a pas de morceaux à montrer.
+    /// « Les plus joués » au lieu de A–Z dans les playlists ; un concert garde l'ordre de la soirée.
+    private var isSorted: Bool { opened != nil && sortsByPlays && playlist(forKey: openedKey)?.keepsOrder == false }
+    private func plays(_ song: Song) -> Int { library.playCounts[song.url] ?? 0 }
+    /// Vide sur la liste des playlists et dans Découvrir : pas de morceaux de la bibliothèque à montrer.
     private var scope: [Song] { showsIndex ? [] : library.songs(in: current) }
 
     /// Une recherche couvre toute la bibliothèque, pas seulement l'onglet ouvert.
@@ -116,15 +143,13 @@ struct LibraryView: View {
     /// Les listes sont triées par titre, sauf celles qui ont leur ordre : historique, plus joués, concerts.
     private var isAlphabetical: Bool { !showsIndex && !(current?.keepsOrder ?? false) }
 
-    private var showsAlphabet: Bool { !scope.isEmpty && isAlphabetical }
+    /// Dans une petite playlist, les lettres ne serviraient qu'à éloigner les titres du haut de l'écran.
+    private var showsAlphabet: Bool { !scope.isEmpty && isAlphabetical && (opened == nil || scope.count >= 40) }
 
     /// La recherche n'y entre pas : elle a sa propre liste, celle de l'onglet garde sa position dessous.
     private var listID: String {
-        [tab.rawValue, tab == .playlists ? openedKey : "", tab == .library ? filterName : ""].joined(separator: "|")
+        [tab.rawValue, tab == .playlists ? openedKey : "", tab == .library ? filterName : "", isSorted ? "plays" : ""].joined(separator: "|")
     }
-
-    /// Jamais toute la bibliothèque d'un coup : seulement les favoris et les listes faites à la main.
-    private var canLoadOffline: Bool { tab == .favorites || opened != nil }
 
     private var letterGroups: [(letter: String, songs: [Song])] {
         let groups = Dictionary(grouping: scope, by: \.initial)
@@ -202,6 +227,15 @@ struct LibraryView: View {
                             .padding(.horizontal, 14).padding(.vertical, 10)
                             .background(.black, in: .rect(cornerRadius: 12))
                     }
+                    if let asked {
+                        LoadingCard(title: asked.title, status: loadStatus,
+                                    onClose: cancelOpening,
+                                    onRetry: { open(asked) },
+                                    onOpenSite: { browsing = URL(string: asked.url).map { BrowserTarget(url: $0) } },
+                                    onSearch: { openSearch(another: asked) })
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                            .transition(.opacity)
+                    }
                     if showsReturnButton {
                         Button(action: returnToSong) {
                             Label("Annuler – revenir à la tab", systemImage: "arrow.uturn.backward")
@@ -226,6 +260,8 @@ struct LibraryView: View {
                 .padding(.bottom, 12)
                 // Fondu aussi quand la frappe commence ; limité à ces boutons pour ne pas fondre la liste reconstruite.
                 .animation(.easeOut(duration: 0.3), value: query.isEmpty)
+                .animation(.easeOut(duration: 0.2), value: asked)
+                .animation(.easeOut(duration: 0.2), value: loadStatus)
             }
         }
         .environment(loader)
@@ -243,18 +279,25 @@ struct LibraryView: View {
         }
         // Le morceau d'un concert s'ouvre une fois la feuille refermée : deux présentations à la fois échouent.
         .sheet(isPresented: $isManagingConcerts, onDismiss: {
-            if let song = pendingSong { pendingSong = nil; play(song) } else { openBlockedPage() }
+            if let song = pendingSong { pendingSong = nil; play(song) }
         }) { stores(ConcertsView(onStart: startConcert)) }
+        .onAppear {
+            loader.onSong = { discover.remember($0.recommended, from: $0.url) }
+            loader.onBlocked = { offline.pause(); discover.cancelSearch() }
+        }
+        // Un échec affiché survit à la page d'UG : on y répond, on revient, on réessaie.
+        .onChange(of: isCovered) { _, covered in if covered, loadingURL != nil { cancelOpening() } }
+        // Il se remet à écrire : le morceau demandé avant ne vient plus l'interrompre.
+        .onChange(of: isSearchFocused) { _, focused in if focused { cancelOpening() } }
         // Aussi quand la synchro remplace la bibliothèque : l'écran n'est pas recréé.
         .task(id: ObjectIdentifier(library)) { refreshConcerts() }
         .onChange(of: concerts.all) { refreshConcerts() }
         .onChange(of: library.songs.count) { refreshConcerts() }
         .task(id: offline.state) {
-            if offline.state != .blocked { hasShownBlockedPage = false }
             switch offline.state {
             case .blocked:
+                // Le site ne s'ouvre jamais seul : le bandeau de la liste a son bouton « Ouvrir la page ».
                 show("Ultimate Guitar ne répond plus ou demande une vérification.")
-                openBlockedPage()
             case .finished where offline.failed == 0:
                 // Des morceaux non chargés : le bandeau reste, avec Réessayer.
                 try? await Task.sleep(for: .seconds(5))
@@ -304,22 +347,14 @@ struct LibraryView: View {
         .onChange(of: cloud != nil && isBusy, initial: true) { _, busy in cloud?.setBusy(busy, for: cloudHolder) }
         .onChange(of: cloud?.busyCheck) { cloud?.setBusy(cloud != nil && isBusy, for: cloudHolder) }
         .onDisappear { cloud?.setBusy(false, for: cloudHolder) }
-        .fullScreenCover(item: $playing, onDismiss: { resumesPlayer = false; openBlockedPage() }) { song in
-            stores(PlayerView(song: song, playlist: showsSearchHistory ? library.history : current, resume: resumesPlayer, onSearch: { openSearch(from: $0) }))
+        .fullScreenCover(item: $playing, onDismiss: { resumesPlayer = false }) { song in
+            stores(PlayerView(song: song, playlist: showsSearchHistory ? library.history : current, resume: resumesPlayer, onSearch: { openSearch(from: $0, another: $1) }))
                 .essaiFenetre()
         }
         .sheet(item: $browsing) { target in
             // iPad : une page web entière plutôt qu'une petite fenêtre centrée ; sur iPhone, rien ne change.
             stores(BrowserView(start: target.url)).presentationSizing(.page)
         }
-    }
-
-    /// Une fois par arrêt, dès que rien n'est ouvert par-dessus : aussi à la fermeture du lecteur ou des concerts.
-    private func openBlockedPage() {
-        guard offline.state == .blocked, !hasShownBlockedPage, playing == nil, !isManagingConcerts, browsing == nil,
-              let url = offline.blockedURL else { return }
-        hasShownBlockedPage = true
-        browsing = BrowserTarget(url: url)
     }
 
     /// Le lecteur et les feuilles sont présentés hors de la pile : on leur repasse ce qu'elle partage.
@@ -350,8 +385,10 @@ struct LibraryView: View {
             .environment(\.editMode, $editMode)
             // Nouvel onglet : liste reconstruite d'un coup, plus rapide que comparer 995 lignes une à une, et elle repart d'en haut.
             .id(listID)
-            // Les dernières lignes remontent au-dessus du gros bouton « Rechercher ».
-            .contentMargins(.bottom, 84, for: .scrollContent))
+            // Sans ça, iOS laisse une grande marge vide au-dessus de la première section.
+            .contentMargins(.top, opened == nil ? nil : 8, for: .scrollContent)
+            // Les dernières lignes remontent au-dessus du gros bouton « Rechercher » et de la carte de chargement.
+            .contentMargins(.bottom, 84 + cardMargin, for: .scrollContent))
             .overlay(alignment: .trailing) {
                 alphabetBar(proxy)
                     .opacity(showsAlphabet ? 1 : 0)
@@ -360,7 +397,12 @@ struct LibraryView: View {
                     .ignoresSafeArea(.keyboard)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { tabBar }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                tabBar
+                if let opened { openedBar(opened) }
+            }
+        }
         .overlay {
             Group {
                 if emptyMessage == nil, library.songs.isEmpty, !showsIndex {
@@ -404,7 +446,13 @@ struct LibraryView: View {
                     } header: { sectionHeader("Ultimate Guitar") }
                 } else if searchedText != nil {
                     Section {
-                        if results.isEmpty {
+                        if let searchProblem {
+                            LoadingCard(title: query, status: searchProblem,
+                                        onRetry: { Task { await search() } },
+                                        onOpenSite: { browsing = BrowserTarget(url: Self.home) })
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                        } else if results.isEmpty {
                             Text("Aucun morceau en accords trouvé.").foregroundStyle(.secondary)
                         }
                         ForEach(results) { resultRow($0) }
@@ -414,8 +462,8 @@ struct LibraryView: View {
         }
         // Une liste neuve à chaque frappe et à chaque résultat UG : toujours lue depuis le haut, jamais à partir du milieu.
         .id("\(query)|\(searchTurn)"))
-        // La liste s'arrête au-dessus de « Annuler – revenir à la tab » : il ne recouvre aucune ligne.
-        .padding(.bottom, showsReturnButton ? 76 : 0)
+        // La liste s'arrête au-dessus de « Annuler – revenir à la tab » et de la carte de chargement : ils ne recouvrent aucune ligne.
+        .padding(.bottom, (showsReturnButton ? 76 : 0) + cardMargin)
         // Le champ prend la place des onglets : rien à toucher près de la barre d'accueil (Siri).
         .safeAreaInset(edge: .top, spacing: 0) { searchField }
     }
@@ -440,7 +488,7 @@ struct LibraryView: View {
 
     // MARK: Onglets
 
-    /// Cinq onglets sous le titre ; trop larges pour l'écran (fermé, grand texte), ils défilent de côté au lieu de rétrécir.
+    /// Six onglets sous le titre ; trop larges pour l'écran (fermé, grand texte), ils défilent de côté au lieu de rétrécir.
     private var tabBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
@@ -475,7 +523,8 @@ struct LibraryView: View {
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .fixedSize()
-                .padding(.horizontal, 12)
+                // Les six tiennent côte à côte sur l'écran ouvert ; quand la barre défile, chacun reprend ses aises.
+                .padding(.horizontal, fills ? 8 : 12)
                 .frame(maxWidth: fills ? .infinity : nil, minHeight: 52)
                 .background(isSelected ? Palette.button : Color.clear, in: .rect(cornerRadius: 12))
                 .foregroundStyle(isSelected ? Color.black : Color.white)
@@ -506,7 +555,10 @@ struct LibraryView: View {
         case .favorites:
             titleRow("Favoris", songs: scope)
         case .playlists:
-            if let opened { openedHeader(opened) } else { playlistsIndex }
+            // Ouverte, son titre est sous les onglets, hors de la liste : voir openedBar.
+            if opened == nil { playlistsIndex }
+        case .discover:
+            DiscoverView(open: open)
         }
     }
 
@@ -527,22 +579,57 @@ struct LibraryView: View {
         .listRowSeparator(.hidden)
     }
 
-    @ViewBuilder
-    private func openedHeader(_ entry: Entry) -> some View {
-        Button {
-            openedKey = ""
-        } label: {
-            Label("Playlists", systemImage: "chevron.backward")
-                .font(.headline)
-                .foregroundStyle(Palette.chord)
-                .frame(minHeight: 44)
-                .contentShape(.rect)
+    /// Une seule ligne sous les onglets : retour, nom, tri et chargement hors ligne restent à portée en défilant,
+    /// et le premier titre vient tout de suite dessous.
+    private func openedBar(_ entry: Entry) -> some View {
+        let missing = scope.filter { !$0.isReady }
+        return HStack(spacing: 4) {
+            Button { openedKey = "" } label: {
+                Image(systemName: "chevron.backward")
+                    .font(.title3.bold())
+                    .foregroundStyle(Palette.chord)
+                    .frame(width: 44, height: 52)
+                    .contentShape(.rect)
+            }
+            .accessibilityLabel("Retour aux playlists")
+            VStack(alignment: .leading, spacing: 0) {
+                Text(entry.title).font(.title3.weight(.heavy)).lineLimit(1).minimumScaleFactor(0.75)
+                Text([entry.subtitle, countLabel(scope)].compactMap(\.self).joined(separator: " · "))
+                    .font(.footnote).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            if !missing.isEmpty, offline.state == .idle {
+                Button {
+                    offline.start(missing, playlistName: entry.title, library: library, loader: loader)
+                } label: {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.title3.bold())
+                        .foregroundStyle(Palette.chord)
+                        .frame(width: 48, height: 52)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("Charger pour jouer hors ligne, \(missing.count) \(missing.count == 1 ? "morceau" : "morceaux")")
+            }
+            if playlist(forKey: openedKey)?.keepsOrder == false {
+                Button { sortsByPlays.toggle() } label: {
+                    Label(sortsByPlays ? "Plus joués" : "A–Z", systemImage: "arrow.up.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(Palette.panel, in: .rect(cornerRadius: 12))
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel(sortsByPlays ? "Trié par les plus joués. Toucher pour trier de A à Z"
+                                                 : "Trié de A à Z. Toucher pour trier par les plus joués")
+            }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Retour aux playlists")
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        titleRow(entry.title, subtitle: entry.subtitle, songs: scope)
+        .frame(maxWidth: isPad ? Self.readableWidth : nil)
+        .padding(.leading, 8).padding(.trailing, 16)
+        .frame(maxWidth: .infinity)
+        .background(Palette.background)
     }
 
     /// Puces de la Bibliothèque ; elles défilent de côté si l'écran est trop étroit.
@@ -786,7 +873,7 @@ struct LibraryView: View {
             }
         } else if tab == .history {
             historySections
-        } else if isAlphabetical {
+        } else if showsAlphabet {
             ForEach(letterGroups, id: \.letter) { group in
                 // Une vraie ligne, pas un titre de section : un saut la place sous la barre du haut.
                 Section {
@@ -805,9 +892,9 @@ struct LibraryView: View {
                 .listSectionSpacing(14)
             }
         } else {
-            // Concert : dans l'ordre de la soirée.
+            // Concert dans l'ordre de la soirée, playlist triée par écoutes, ou trop courte pour des lettres.
             Section {
-                ForEach(scope) { row($0) }
+                ForEach(scope) { row($0, detail: isSorted ? Text("\(plays($0)) ×") : nil) }
                     .onDelete { offsets in deleteRows(offsets.map { scope[$0] }) }
             }
         }
@@ -866,6 +953,8 @@ struct LibraryView: View {
                 return ("Concert vide", "list.number", "Ajoute ses morceaux dans « Gérer les concerts ».")
             }
             return ("Playlist vide", "music.note.list", "Dans le lecteur, range un morceau dans cette playlist pour le retrouver ici.")
+        case .discover:
+            return nil
         }
     }
 
@@ -900,14 +989,7 @@ struct LibraryView: View {
         isManagingConcerts = false
     }
 
-    private func play(_ song: Song) {
-        releaseKeyboard()
-        if song.isReady {
-            playing = song
-        } else {
-            Task { await open(url: song.url) }
-        }
-    }
+    private func play(_ song: Song) { open(TabInfo(song)) }
 
     private static let letters = (65...90).map { String(UnicodeScalar($0)) } + ["#"]
 
@@ -959,15 +1041,19 @@ struct LibraryView: View {
         .accessibilityHidden(true)
     }
 
-    private func openSearch(from song: Song? = nil) {
+    /// `another` : le titre est déjà écrit, pour trouver une autre version d'un morceau sans paroles en texte.
+    private func openSearch(from song: Song? = nil, another: TabInfo? = nil) {
+        cancelOpening()
         let fromPlayer = playing != nil
         playing = nil
         playerOpenedAt = nil
         searchOrigin = song
-        query = ""
+        query = another.map { LibraryIndex.withoutParentheses($0.title) } ?? ""
         searchTurn += 1
         editMode = .inactive
         isSearchPresented = true
+        // Les résultats arrivent seuls ; le clavier les cacherait.
+        guard another == nil else { return }
         Task {
             // Le clavier ne s'ouvre qu'une fois le lecteur refermé ; depuis la liste, dès que le champ est posé.
             try? await Task.sleep(for: .seconds(fromPlayer ? 0.6 : 0.1))
@@ -1083,7 +1169,6 @@ struct LibraryView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(loadingURL != nil)
             Button {
                 favoriteSongs.toggle(song.url)
             } label: {
@@ -1098,17 +1183,18 @@ struct LibraryView: View {
         }
     }
 
-    /// En haut d'une liste : de quoi la charger pour jouer sans réseau, puis où en est le chargement.
+    /// En haut des favoris : de quoi les charger pour jouer sans réseau, puis où en est le chargement.
+    /// Une playlist ouverte a son bouton dans openedBar ; jamais toute la bibliothèque d'un coup.
     @ViewBuilder
     private var offlineSection: some View {
         if offline.state != .idle {
             Section { offlineBanner }
-        } else if canLoadOffline {
+        } else if tab == .favorites {
             let missing = scope.filter { !$0.isReady }
             if !missing.isEmpty {
                 Section {
                     Button {
-                        offline.start(missing, playlistName: opened?.title ?? Favorites.name, library: library, loader: loader)
+                        offline.start(missing, playlistName: Favorites.name, library: library, loader: loader)
                     } label: {
                         actionLabel("Charger pour jouer hors ligne (\(missing.count) \(missing.count == 1 ? "morceau" : "morceaux"))",
                                     icon: "arrow.down.circle")
@@ -1140,7 +1226,6 @@ struct LibraryView: View {
                 Text("Ultimate Guitar ne répond plus ou demande une vérification").font(.headline)
                 // Pleine largeur : sur l'écran fermé, trois boutons côte à côte coupaient « Ouvrir la page ».
                 bannerButton("Ouvrir la page", "safari", primary: true) {
-                    hasShownBlockedPage = true
                     browsing = offline.blockedURL.map { BrowserTarget(url: $0) }
                 }
                 HStack(spacing: 8) {
@@ -1182,7 +1267,7 @@ struct LibraryView: View {
 
     private func resultRow(_ result: SearchResult) -> some View {
         Button {
-            Task { await open(url: result.url, fallbackTitle: result.title, fallbackArtist: result.artist) }
+            open(result)
         } label: {
             HStack {
                 labels(title: result.title + ((result.version ?? 1) > 1 ? " (ver \(result.version!))" : ""),
@@ -1199,7 +1284,6 @@ struct LibraryView: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(loadingURL != nil)
     }
 
     private func labels(title: String, artist: String) -> some View {
@@ -1215,6 +1299,7 @@ struct LibraryView: View {
         let text = searchText
         guard !text.isEmpty else { return }
         isSearching = true
+        searchProblem = nil
         do {
             let found = try await loader.search(text)
             // Une frappe plus récente a relancé la recherche : c'est elle qui affichera ses résultats.
@@ -1222,16 +1307,10 @@ struct LibraryView: View {
             showResults(found.sorted { ($0.votes ?? 0) > ($1.votes ?? 0) }, for: text)
         } catch is CancellationError {
             return
-        } catch LoadError.needsBrowser {
-            showResults([], for: text)
-            offline.pause()
-            show("Ultimate Guitar demande une vérification.")
-            // Morceau ouvert pendant la recherche : deux présentations à la fois échouent.
-            if playing == nil { browsing = BrowserTarget(url: Self.home) }
         } catch {
             guard !Task.isCancelled else { return }
             showResults([], for: text)
-            show("Ultimate Guitar ne répond pas sur ce réseau. Essaie en Wi-Fi.")
+            searchProblem = .init(error)
         }
     }
 
@@ -1249,36 +1328,42 @@ struct LibraryView: View {
         dismissKeyboard()
     }
 
-    /// Charge le morceau choisi en arrière-plan, l'enregistre sur le téléphone et l'ouvre.
-    private func open(url: String, fallbackTitle: String? = nil, fallbackArtist: String? = nil) async {
+    /// Ouvre un morceau déjà là, sinon le demande à UG. La liste reste utilisable ; un autre toucher remplace la demande.
+    private func open(_ tab: TabInfo) {
         releaseKeyboard()
-        let known = library.song(matching: url)
+        // Retoucher la même ligne pendant l'attente ne recommence pas tout.
+        guard loadingURL != tab.url else { return }
+        cancelOpening()
+        let known = library.song(matching: tab.url)
         if let known, known.isReady {
             playing = known
             return
         }
-        loadingURL = url
-        defer { loadingURL = nil }
-        do {
-            let loaded = try await loader.song(at: url)
-            if known == nil { addedFromResults.insert(url) }
-            library.store(url: url,
-                          title: fallbackTitle ?? loaded.title,
-                          artist: fallbackArtist ?? loaded.artist,
-                          text: loaded.text)
-            playing = library.song(matching: url)
-        } catch LoadError.needsBrowser {
-            offline.pause()
-            browsing = URL(string: url).map { BrowserTarget(url: $0) }
-        } catch {
-            // Les tabs interactives (Official, Tabs) ne sont souvent pas du texte : on montre la page.
-            if let song = library.songs.first(where: { $0.url == url }),
-               let type = song.type, !type.contains("Chords") {
-                browsing = URL(string: url).map { BrowserTarget(url: $0) }
-            } else {
-                show("Chargement impossible. Essaie en Wi-Fi.")
+        asked = tab
+        loadStatus = .loading
+        openTask = Task {
+            do {
+                let loaded = try await loader.song(at: tab.url)
+                // Annulé ou remplacé pendant l'arrivée : il ne s'ouvre pas tout seul.
+                guard !Task.isCancelled else { return }
+                if known == nil { addedFromResults.insert(tab.url) }
+                library.store(url: tab.url,
+                              title: tab.title.isEmpty ? loaded.title : tab.title,
+                              artist: tab.artist.isEmpty ? loaded.artist : tab.artist,
+                              text: loaded.text)
+                asked = nil
+                playing = library.song(matching: tab.url)
+            } catch {
+                guard !Task.isCancelled else { return }
+                loadStatus = .init(error)
             }
         }
+    }
+
+    private func cancelOpening() {
+        openTask?.cancel()
+        openTask = nil
+        asked = nil
     }
 
     private func show(_ text: String) {

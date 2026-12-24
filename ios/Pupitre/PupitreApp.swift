@@ -11,6 +11,8 @@ struct PupitreApp: App {
     @State private var myPlaylists = MyPlaylists()
     @State private var transitions = PlayTransitions()
     @State private var moods = Moods()
+    /// Pas relu après une synchro ou une restauration : son fichier n'en fait pas partie.
+    @State private var discover = Discover()
     @State private var backup = Backup()
     /// Créée au premier affichage : ses rappels doivent toucher les stores installés, pas une copie de l'app.
     @State private var cloud: CloudSync?
@@ -37,6 +39,7 @@ struct PupitreApp: App {
                 .environment(myPlaylists)
                 .environment(transitions)
                 .environment(moods)
+                .environment(discover)
                 .environment(backup)
                 .environment(backupSheet)
                 .environment(cloud)

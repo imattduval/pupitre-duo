@@ -17,7 +17,8 @@ struct PlayerView: View {
     @State var playlist: Playlist?
     /// Vrai pour le seul morceau rouvert après une fausse manœuvre ; un autre morceau repart du début.
     @State var resume = false
-    let onSearch: (Song) -> Void
+    /// Le morceau quitté et, pour en chercher une autre version, celui qui n'a pas de paroles en texte.
+    let onSearch: (Song, TabInfo?) -> Void
     @Environment(UGLoader.self) private var loader
     @Environment(WorkList.self) private var workList
     @Environment(Favorites.self) private var favorites
@@ -28,7 +29,13 @@ struct PlayerView: View {
     @State private var tappedChord: TappedChord?
     @State private var showsFiling = false
     @State private var editsNote = false
-    @State private var isLoading = false
+    /// Le morceau suivant demandé à UG ; celui affiché reste là et utilisable en attendant.
+    @State private var asked: TabInfo?
+    @State private var loadStatus = LoadingCard.Status.loading
+    @State private var loadTask: Task<Void, Never>?
+    @State private var browsing: BrowserTarget?
+    /// Déjà dans l'historique : annuler le chargement du suivant ne le compte pas une seconde fois.
+    @State private var isCounted = false
     @State private var message: String?
     @State private var isPlaying = false
     @State private var mode = SheetMode.full
@@ -43,6 +50,8 @@ struct PlayerView: View {
     /// Accords et tonalité du morceau, relus seulement quand son texte change.
     @State private var keys = KeyFinder.Analysis(text: "")
     @State private var showsKeys = false
+
+    private var isLoading: Bool { asked != nil && loadStatus == .loading }
 
     var body: some View {
         GeometryReader { proxy in
@@ -95,21 +104,26 @@ struct PlayerView: View {
                           onUpNext: openSuggested)
                     .id(song.url)
                     .overlay {
-                        Group {
-                            if isLoading {
-                                ProgressView().controlSize(.large)
-                                    .padding(24)
-                                    .background(.black.opacity(0.8), in: .rect(cornerRadius: 16))
-                            } else if let message {
-                                Text(message)
-                                    .multilineTextAlignment(.center)
-                                    .padding(16)
-                                    .background(.black.opacity(0.9), in: .rect(cornerRadius: 22))
-                                    .padding(.horizontal, 24)
-                            }
+                        if let message {
+                            Text(message)
+                                .multilineTextAlignment(.center)
+                                .padding(16)
+                                .background(.black.opacity(0.9), in: .rect(cornerRadius: 22))
+                                .padding(.horizontal, 24)
+                                // Le toucher passe au travers : il doit toujours pouvoir arrêter le défilement.
+                                .allowsHitTesting(false)
                         }
-                        // Le toucher passe au travers : il doit toujours pouvoir arrêter le défilement.
-                        .allowsHitTesting(false)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if let asked {
+                            LoadingCard(title: asked.title, status: loadStatus,
+                                        onClose: cancelLoading,
+                                        onRetry: { openSuggested(asked.url) },
+                                        onOpenSite: { browsing = URL(string: asked.url).map { BrowserTarget(url: $0) } },
+                                        onSearch: { onSearch(song, asked) })
+                                // Commandes repliées : au-dessus du bouton rond qui les ramène.
+                                .padding(.bottom, controlsHidden ? insets.bottom + 80 : isWide ? insets.bottom + 12 : 10)
+                        }
                     }
               }
               .overlay {
@@ -161,6 +175,9 @@ struct PlayerView: View {
             PianoChordView(chord: chord.name)
                 .presentationDetents([.medium, .large])
         }
+        .sheet(item: $browsing) { BrowserView(start: $0.url).presentationSizing(.page) }
+        // Lecteur refermé : la page est rendue tout de suite, rien n'arrive après coup.
+        .onDisappear { loadTask?.cancel() }
         // Carte ouverte ou refermée : VoiceOver reprend au bon endroit, comme avec une feuille système.
         .onChange(of: showsKeys) { AccessibilityNotification.ScreenChanged().post() }
         .sheet(isPresented: $showsFiling) {
@@ -189,9 +206,10 @@ struct PlayerView: View {
         // Un morceau affiché 10 secondes, y compris depuis « À jouer ensuite », entre dans l'historique ;
         // moins, c'est un toucher par erreur. Changer de morceau, en charger un autre ou fermer annule l'attente.
         .task(id: isLoading ? "" : song.url) {
-            guard !isLoading else { return }
+            guard !isLoading, !isCounted else { return }
             try? await Task.sleep(for: .seconds(10))
             if !Task.isCancelled {
+                isCounted = true
                 library.markPlayed(song)
                 transitions.record(song.url)
             }
@@ -254,7 +272,7 @@ struct PlayerView: View {
             noteButton(side: false)
             markButtons(side: false)
             fileButton(side: false)
-            if showsSearch { iconButton("magnifyingglass", label: "Rechercher un morceau") { onSearch(song) } }
+            if showsSearch { iconButton("magnifyingglass", label: "Rechercher un morceau") { onSearch(song, nil) } }
             if isClosed { backButton }
         }
     }
@@ -421,7 +439,7 @@ struct PlayerView: View {
     }
 
     private func searchButton(height: CGFloat) -> some View {
-        tile("magnifyingglass", label: "Rechercher un morceau", height: height) { onSearch(song) }
+        tile("magnifyingglass", label: "Rechercher un morceau", height: height) { onSearch(song, nil) }
     }
 
     /// Étoile « Mes favoris » puis drapeau « À travailler », toujours côte à côte, remplis et jaunes quand le morceau y est.
@@ -577,21 +595,33 @@ struct PlayerView: View {
 
     /// Ouvre une ligne de « À jouer ensuite » ; la playlist ne change pas. Le morceau en cours n'est quitté qu'une fois le suivant chargé.
     private func openSuggested(_ url: String) {
-        guard !isLoading, let chosen = library.songs.first(where: { $0.url == url }) else { return }
-        // Suite du concert : un morceau illisible (tab interactive, réseau) est sauté pour ne jamais rester bloqué.
+        // Retoucher la même ligne pendant l'attente ne recommence pas tout ; une autre ligne la remplace.
+        guard !(isLoading && asked?.url == url), let chosen = library.song(matching: url) else { return }
+        // Suite du concert : sans paroles en texte ou sans réseau (su aussitôt), un morceau est sauté pour ne jamais rester bloqué ;
+        // trop long ou refusé, la carte le dit.
         let candidates = concertRest.first?.url == url ? Array(concertRest.prefix(4)) : [chosen]
-        Task {
-            isLoading = true
-            defer { isLoading = false }
+        loadTask?.cancel()
+        loadTask = Task {
             for next in candidates {
-                guard let ready = await loaded(next) else { continue }
-                leaveSong()
-                song = ready
-                if next.url != url { flash("« \(chosen.title) » indisponible, sauté", seconds: 2.5) }
-                return
+                do {
+                    let ready = try await loaded(next)
+                    leaveSong()
+                    song = ready
+                    if next.url != url { flash("« \(chosen.title) » indisponible, sauté", seconds: 2.5) }
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    loadStatus = .init(error)
+                    guard loadStatus == .noText || loadStatus == .offline else { return }
+                }
             }
-            flash("Morceau indisponible. Essaie en Wi-Fi.", seconds: 2.5)
+            asked = TabInfo(chosen)
         }
+    }
+
+    private func cancelLoading() {
+        loadTask?.cancel()
+        asked = nil
     }
 
     /// Changer de morceau repart du début, en affichage complet.
@@ -600,14 +630,23 @@ struct PlayerView: View {
         showsKeys = false
         mode = .full
         resume = false
+        isCounted = false
     }
 
-    /// Le morceau avec ses paroles, demandées à UG seulement s'il ne les a pas encore ; nil si elles ne viennent pas.
-    private func loaded(_ next: Song) async -> Song? {
-        if next.isReady { return next }
-        guard let page = try? await loader.song(at: next.url) else { return nil }
-        library.store(url: next.url, title: next.title, artist: next.artist, text: page.text)
-        return library.songs.first { $0.url == next.url }
+    /// Le morceau avec ses paroles, demandées à UG seulement s'il ne les a pas encore ; la carte le montre pendant ce temps.
+    private func loaded(_ next: Song) async throws -> Song {
+        try Task.checkCancellation()
+        if !next.isReady {
+            asked = TabInfo(next)
+            loadStatus = .loading
+            let page = try await loader.song(at: next.url)
+            // Annulé pendant l'arrivée : il ne remplace pas le morceau affiché.
+            try Task.checkCancellation()
+            library.store(url: next.url, title: next.title, artist: next.artist, text: page.text)
+        }
+        guard let ready = library.song(matching: next.url), ready.isReady else { throw LoadError.failed }
+        asked = nil
+        return ready
     }
 
     /// D'abord avec les ambiances connues ; puis, si Apple Intelligence est là, dès que ce morceau a la sienne.
