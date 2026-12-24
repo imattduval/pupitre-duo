@@ -27,11 +27,12 @@ enum KeyFinder {
         var accidentals: Int { [0, 5, 2, 3, 4, 1, 6, 1, 4, 3, 2, 5][relativeMajor] }
 
         /// Armure en bémols ; sans altération, les accords empruntés (Si♭, Mi♭) s'écrivent plus souvent en bémols.
-        var usesFlats: Bool { [0, 1, 3, 5, 8, 10].contains(relativeMajor) }
+        /// Six altérations des deux côtés : F# en majeur mais Ebm en mineur, comme on les écrit d'habitude.
+        var usesFlats: Bool { [0, 1, 3, 5, 8, 10].contains(relativeMajor) || (isMinor && tonic == 3) }
 
-        /// « Si♭ », « Fa♯m ».
-        var shortName: String { note + (isMinor ? "m" : "") }
-        /// « Si♭ majeur », « Fa♯ mineur ».
+        /// À l'écran, « Bb », « F#m » : la fonction qui transpose les accords du morceau, pour que les deux s'écrivent pareil.
+        var shortName: String { Chords.transpose(isMinor ? "Cm" : "C", by: tonic, flats: usesFlats) }
+        /// Pour VoiceOver, « Si♭ majeur », « Fa♯ mineur ».
         var name: String { note + (isMinor ? " mineur" : " majeur") }
 
         private var note: String {
@@ -39,6 +40,12 @@ enum KeyFinder {
                 ? ["Do", "Ré♭", "Ré", "Mi♭", "Mi", "Fa", "Sol♭", "Sol", "La♭", "La", "Si♭", "Si"]
                 : ["Do", "Do♯", "Ré", "Ré♯", "Mi", "Fa", "Fa♯", "Sol", "Sol♯", "La", "La♯", "Si"])[tonic]
         }
+    }
+
+    /// Décalage par rapport à l'original, ramené dans -6…+5 : « 0 », « +2 », « −3 ».
+    static func signed(_ steps: Int) -> String {
+        let steps = Analysis.normalized(steps)
+        return steps > 0 ? "+\(steps)" : steps < 0 ? "−\(-steps)" : "0"
     }
 
     /// Une tonalité atteinte par un décalage de -6 à +5.

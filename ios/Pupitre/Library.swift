@@ -16,7 +16,7 @@ struct Song: Codable, Identifiable, Equatable {
     /// Vitesse en accords seuls, retenue à part ; nil tant qu'elle n'a pas été réglée.
     var chordsSpeed: Double?
     var scale: Double = 1.4
-    /// Qui chante à l'origine, « femme » ou « homme » : la feuille Tonalité en déduit les tonalités pour chaque voix.
+    /// Qui chante à l'origine, « femme » ou « homme » : la carte Tonalité en déduit les tonalités pour chaque voix.
     var originalVoice: String?
     /// Note perso du morceau ; optionnelle pour que les fichiers écrits avant elle se relisent tels quels.
     var note: String?
@@ -448,14 +448,6 @@ final class Library {
         // Sinon son compteur resterait dans le fichier et la synchro le croirait encore là.
         saveHistory()
         savePlays()
-    }
-
-    func neighbour(of song: Song, step: Int, in playlist: Playlist?) -> Song? {
-        // Un morceau ouvert depuis la recherche peut être hors de la playlist active.
-        let scoped = songs(in: playlist)
-        let list = scoped.contains { $0.url == song.url } ? scoped : songs
-        guard !list.isEmpty, let index = list.firstIndex(where: { $0.url == song.url }) else { return nil }
-        return list[(index + step + list.count) % list.count]
     }
 
     private func save() {

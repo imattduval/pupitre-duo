@@ -37,8 +37,14 @@ func key(_ text: String, line: UInt = #line) -> KeyFinder.Key {
         precondition(KeyFinder.Key(tonic: 2, isMinor: true).accidentals == 1)
         precondition(KeyFinder.Key(tonic: 10, isMinor: false).accidentals == 2)
         precondition(KeyFinder.Key(tonic: 6, isMinor: false).accidentals == 6)
-        precondition(KeyFinder.Key(tonic: 1, isMinor: false).shortName == "Ré♭")
-        precondition(KeyFinder.Key(tonic: 6, isMinor: true).shortName == "Fa♯m")
+
+        // À l'écran : notation américaine, écrite comme les accords du morceau ; VoiceOver garde le nom français.
+        precondition((0..<12).map { KeyFinder.Key(tonic: $0, isMinor: false).shortName }
+            == ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"])
+        precondition((0..<12).map { KeyFinder.Key(tonic: $0, isMinor: true).shortName }
+            == ["Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm"])
+        precondition(KeyFinder.Key(tonic: 3, isMinor: true).name == "Mi♭ mineur")
+        precondition([0, 2, -3, 7, -12, 6].map(KeyFinder.signed) == ["0", "+2", "−3", "−5", "0", "−6"])
 
         // Morceau d'homme en sol.
         let song = KeyFinder.Analysis(text: "G C D Em\nparoles\nG C D G")

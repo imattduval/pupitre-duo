@@ -34,8 +34,8 @@ struct PlayerView: View {
     @State private var mode = SheetMode.full
     /// Suggestions du morceau dont l'adresse est notée : celles du précédent ne s'affichent jamais sous le suivant.
     @State private var upNext: (url: String, rows: [UpNextRow]) = ("", [])
-    /// Dernier morceau de la playlist quitté pour une suggestion : Suivant et Précédent y reprennent, en plein concert aussi.
-    @State private var anchor: Song?
+    /// Dernier morceau du programme joué, par nom de concert : la suite reprend après lui, même quand Rechercher a recréé le lecteur.
+    private static var lastInProgram: [String: String] = [:]
     @State private var hidesStatusBar = false
     @State private var isClosedScreen = false
     @State private var controlsHidden = false
@@ -53,8 +53,14 @@ struct PlayerView: View {
             let isClosed = !isPad && min(proxy.size.width + insets.leading + insets.trailing,
                                          proxy.size.height + insets.top + insets.bottom) < 560
             let isClosedPortrait = isClosed && !isWide
-            // iPad en Split View ou Slide Over : commandes réduites comme sur l'écran fermé, sans ses détours pour la caméra.
-            let isCompact = isClosed || (isPad && proxy.size.width < 560)
+            // Largeur vraiment occupée, avec les zones réservées sous lesquelles le lecteur passe.
+            let width = proxy.size.width + (isWide ? insets.leading + insets.trailing : isClosedPortrait ? insets.trailing : 0)
+            // Fenêtre étroite d'iPad : commandes réduites comme sur l'écran fermé, sinon les moins et les plus passent sous 64 points.
+            let isCompact = isClosed || (isPad && width < 616)
+            // Sous 462 points, une seule rangée les ferait passer sous 56 : il en faut deux.
+            let isNarrow = isCompact && width < 462
+            // 208 points : trois tuiles par rangée, ou un moins, la valeur et un plus, chacun d'au moins 56 de large.
+            let sideWidth = max(208, insets.trailing + 34)
             // iPad : la barre d'état couvre tout le haut ; le lecteur passe dessous au lieu de partager sa bande comme sur le Duo.
             let ignored: Edge.Set = isWide ? [.top, .bottom, .leading, .trailing] : isClosedPortrait ? [.top, .bottom, .trailing] : [.top, .bottom]
             let layout = isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
@@ -68,7 +74,7 @@ struct PlayerView: View {
                         .padding(.leading, isClosed ? 14 : 34).padding(.trailing, 8).padding(.top, 14).padding(.bottom, 4)
                         .clearOfWindowControls()
                 } else {
-                    header(topInset: isPad ? 0 : insets.top, isClosed: isClosed, isCompact: isCompact, trailing: insets.trailing)
+                    header(topInset: isPad ? 0 : insets.top, isClosed: isClosed, showsSearch: isCompact && !isNarrow, trailing: insets.trailing)
                     Divider().padding(.trailing, isClosedPortrait ? insets.trailing : 0)
                 }
                 SheetView(song: song, mode: mode, speed: shownSpeed, isPlaying: $isPlaying,
@@ -83,39 +89,52 @@ struct PlayerView: View {
                           onBack: { dismiss() },
                           onTap: textTapped,
                           onChord: { chord in
-                              // En plein défilement, toucher le texte garde son rôle : pause ou rappel des commandes.
-                              if isPlaying || controlsHidden { textTapped() } else { tappedChord = TappedChord(name: chord) }
+                              // En plein défilement, toucher un accord arrête, comme partout dans le texte.
+                              if isPlaying { textTapped() } else { tappedChord = TappedChord(name: chord) }
                           },
                           onUpNext: openSuggested)
                     .id(song.url)
                     .overlay {
-                        if isLoading {
-                            ProgressView().controlSize(.large)
-                                .padding(24)
-                                .background(.black.opacity(0.8), in: .rect(cornerRadius: 16))
-                        } else if let message {
-                            Text(message)
-                                .multilineTextAlignment(.center)
-                                .padding(16)
-                                .background(.black.opacity(0.9), in: .rect(cornerRadius: 22))
-                                .padding(.horizontal, 24)
+                        Group {
+                            if isLoading {
+                                ProgressView().controlSize(.large)
+                                    .padding(24)
+                                    .background(.black.opacity(0.8), in: .rect(cornerRadius: 16))
+                            } else if let message {
+                                Text(message)
+                                    .multilineTextAlignment(.center)
+                                    .padding(16)
+                                    .background(.black.opacity(0.9), in: .rect(cornerRadius: 22))
+                                    .padding(.horizontal, 24)
+                            }
                         }
+                        // Le toucher passe au travers : il doit toujours pouvoir arrêter le défilement.
+                        .allowsHitTesting(false)
                     }
+              }
+              .overlay {
+                  if showsKeys {
+                      // Six tons par rangée ; quatre quand ils passeraient sous 56 points de large.
+                      keysCard(isWide: isWide, columns: (isWide ? width - sideWidth : width) < 432 ? 4 : 6,
+                               bottom: isWide ? insets.bottom + 12 : 10)
+                  }
               }
               // Les commandes se replient et le texte gagne leur hauteur.
               if !controlsHidden {
-              Divider()
+              if isWide { Divider() }
               Group {
                   if isWide {
                       // La bande de l'heure existe seulement si iOS la réserve à droite.
-                      // 208 points : trois tuiles par rangée, ou un moins, la tonalité et un plus, chacun d'au moins 56 de large.
-                      let strip = insets.trailing
-                      sideControls(width: max(208, strip + 34), top: isClosed ? 10 : strip > 40 ? 130 : 8, isClosed: isClosed)
-                  } else { controls(isCompact: isCompact, isNarrow: isPad && proxy.size.width < 400) }
+                      sideControls(width: sideWidth, top: isClosed ? 10 : insets.trailing > 40 ? 130 : 8, isClosed: isClosed)
+                  } else { controls(isCompact: isCompact, isNarrow: isNarrow) }
               }
+              // Blocs de taille fixe : au-delà, les valeurs seraient coupées.
+              .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
               // Toute la zone de la barre d'accueil reste libre : un toucher là ouvre Siri ou quitte l'app.
               .padding(.bottom, insets.bottom + 12)
-              .background(isWide ? Palette.background : Palette.panel)
+              .background(isWide ? Palette.background : Palette.panel,
+                          in: .rect(topLeadingRadius: isWide ? 0 : 26, topTrailingRadius: isWide ? 0 : 26))
+              .overlay { if showsKeys { keysBackdrop.accessibilityHidden(true) } }
               }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -142,9 +161,8 @@ struct PlayerView: View {
             PianoChordView(chord: chord.name)
                 .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showsKeys) {
-            KeyChooserView(song: song, analysis: keys, onChange: change)
-        }
+        // Carte ouverte ou refermée : VoiceOver reprend au bon endroit, comme avec une feuille système.
+        .onChange(of: showsKeys) { AccessibilityNotification.ScreenChanged().post() }
         .sheet(isPresented: $showsFiling) {
             AddToPlaylistView(song: song)
         }
@@ -168,7 +186,7 @@ struct PlayerView: View {
                 withAnimation(.easeOut(duration: 0.6)) { controlsHidden = true }
             }
         }
-        // Un morceau affiché 10 secondes, y compris par Suivant et Précédent, entre dans l'historique ;
+        // Un morceau affiché 10 secondes, y compris depuis « À jouer ensuite », entre dans l'historique ;
         // moins, c'est un toucher par erreur. Changer de morceau, en charger un autre ou fermer annule l'attente.
         .task(id: isLoading ? "" : song.url) {
             guard !isLoading else { return }
@@ -188,32 +206,28 @@ struct PlayerView: View {
         }
     }
 
-    /// Hauteur des cibles : assez grandes pour viser sans regarder, la rangée du bas loin de la barre d'accueil.
-    private static let rowHeight: CGFloat = 60
-    /// Paysage : un peu moins haut, pour que la colonne tienne entière sous l'heure.
+    /// Hauteur des blocs : assez grands pour viser sans regarder.
+    private static let barHeight: CGFloat = 76
+    /// Paysage : tuiles et affichage moins hauts, pour que la colonne tienne entière sous l'heure.
     private static let sideHeight: CGFloat = 56
 
     /// Duo ouvert : l'heure occupe le haut à droite, le titre se place dans la même bande, à sa gauche.
-    private func header(topInset: CGFloat, isClosed: Bool, isCompact: Bool, trailing: CGFloat) -> some View {
-        HStack(spacing: 10) {
-            // Écran fermé : la caméra est en haut à gauche, le retour passe à droite après l'étoile et le drapeau.
-            if !isClosed { iconButton("chevron.left", label: "Retour à la liste") { dismiss() } }
-            VStack(alignment: .leading, spacing: 0) {
-                Text(song.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
-                Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+    private func header(topInset: CGFloat, isClosed: Bool, showsSearch: Bool, trailing: CGFloat) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                // Écran fermé : la caméra est en haut à gauche, le retour passe à droite, après les autres boutons.
+                if !isClosed { backButton }
+                titles.frame(minWidth: 96, idealWidth: 96, maxWidth: .infinity, alignment: .leading)
+                headerButtons(isClosed: isClosed, showsSearch: showsSearch)
             }
-            Spacer(minLength: 0)
-            // Cibles de 44 points jointives : avec « Ranger » en plus, le titre garde presque toute sa largeur.
-            HStack(spacing: 0) {
-                markButtons(side: false)
-                fileButton(side: false)
-                if isClosed {
-                    iconButton("chevron.left", label: "Retour à la liste") { dismiss() }
-                } else if !isCompact {
-                    // Fenêtre étroite d'iPad : comme sur l'écran fermé, le titre garde la place de précédent et suivant.
-                    iconButton("backward.end.fill", label: "Morceau précédent") { go(-1) }
-                    iconButton("forward.end.fill", label: "Morceau suivant") { go(1) }
+            // Fenêtre d'iPad trop étroite : le titre passe sous les boutons plutôt que de disparaître.
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    if !isClosed { backButton }
+                    Spacer(minLength: 0)
+                    headerButtons(isClosed: isClosed, showsSearch: showsSearch)
                 }
+                titles.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
             }
         }
         .padding(.leading, 16)
@@ -223,39 +237,52 @@ struct PlayerView: View {
         .clearOfWindowControls()
     }
 
-    // Portrait, ouvert ou fermé : deux rangées plutôt que des boutons rétrécis. « Défiler » et l'affichage
-    // sont en diagonale et de couleurs différentes pour ne pas les confondre. Fermé (ou fenêtre étroite d'iPad), pincer règle
-    // la taille : la recherche prend sa place.
+    private var titles: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(song.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
+            Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    private var backButton: some View {
+        iconButton("chevron.left", label: "Retour à la liste") { dismiss() }
+    }
+
+    /// Cibles de 44 points jointives : le titre garde presque toute sa largeur.
+    private func headerButtons(isClosed: Bool, showsSearch: Bool) -> some View {
+        HStack(spacing: 0) {
+            noteButton(side: false)
+            markButtons(side: false)
+            fileButton(side: false)
+            if showsSearch { iconButton("magnifyingglass", label: "Rechercher un morceau") { onSearch(song) } }
+            if isClosed { backButton }
+        }
+    }
+
+    // Portrait : une rangée. Ni lecture (toucher le texte suffit) ni taille (pincer suffit) : la place va à la vitesse et au ton.
+    // Compact, la recherche passe dans l'en-tête ; sur deux rangées, elle revient ici, où il y a la place.
     private func controls(isCompact: Bool, isNarrow: Bool) -> some View {
-        let height = Self.rowHeight
-        return VStack(spacing: 10) {
+        let value: CGFloat = isCompact ? 58 : 76
+        return VStack(spacing: 8) {
             if isNarrow {
-                // Fenêtre d'iPad de moins de 400 points : trois rangées, sinon les moins et les plus passent sous 44 points.
-                HStack(spacing: 10) {
-                    playButton(height: height)
-                    noteButton(height: height).frame(width: 64)
-                    searchButton(height: height).frame(width: 64)
+                HStack(spacing: 8) {
+                    speedStepper(valueWidth: value)
+                    modeButton(height: Self.barHeight).frame(width: 78)
                 }
-                speedStepper(height: height)
-                HStack(spacing: 10) {
-                    keyStepper(height: height)
-                    modeButton(height: height).frame(width: 96)
+                HStack(spacing: 8) {
+                    keyStepper(valueWidth: value)
+                    searchButton(height: Self.barHeight).frame(width: 78)
                 }
             } else {
-                HStack(spacing: 10) {
-                    playButton(height: height)
-                    speedStepper(height: height)
-                    noteButton(height: height).frame(width: 64)
-                    if !isCompact { searchButton(height: height).frame(width: 64) }
-                }
-                HStack(spacing: 10) {
-                    keyStepper(height: height)
-                    if isCompact { searchButton(height: height).frame(width: 64) } else { sizeStepper(height: height) }
-                    modeButton(height: height).frame(width: 96)
+                HStack(spacing: isCompact ? 8 : 10) {
+                    speedStepper(valueWidth: value)
+                    keyStepper(valueWidth: value)
+                    modeButton(height: Self.barHeight).frame(width: isCompact ? 78 : 84)
+                    if !isCompact { searchButton(height: Self.barHeight).frame(width: 62) }
                 }
             }
         }
-        .padding(.horizontal, 16).padding(.top, 10)
+        .padding(.horizontal, isCompact ? 14 : 16).padding(.top, 12)
         // Grand iPad : centrées plutôt qu'étirées ; le Duo ouvert (626 points) reste sous la limite.
         .frame(maxWidth: 660)
         .frame(maxWidth: .infinity)
@@ -264,10 +291,8 @@ struct PlayerView: View {
     // Paysage : tout tient dans la bande de droite, sous l'heure ; le texte garde le reste de l'écran.
     private func sideControls(width: CGFloat, top: CGFloat, isClosed: Bool) -> some View {
         ViewThatFits(in: .vertical) {
-            sideColumn(isClosed: isClosed, playHeight: 64)
-            // Sous la bande de l'heure, la colonne ne tient entière qu'avec « Défiler » à la hauteur des autres boutons.
-            sideColumn(isClosed: isClosed, playHeight: Self.sideHeight)
-            ScrollView(showsIndicators: false) { sideColumn(isClosed: isClosed, playHeight: Self.sideHeight) }
+            sideColumn(isClosed: isClosed)
+            ScrollView(showsIndicators: false) { sideColumn(isClosed: isClosed) }
         }
         .padding(.leading, 4).padding(.trailing, 16).padding(.top, top)
         .frame(width: width)
@@ -277,113 +302,118 @@ struct PlayerView: View {
     /// Ouvert, calée en bas : le vide reste sous l'heure, où iOS peut afficher ses propres éléments.
     /// Fermé, calée en haut : selon le sens du paysage, la caméra arrive en bas à droite.
     /// Retour en haut, étoile et drapeau en bas sur les deux écrans ; trois boutons par rangée au plus pour garder 56 points de large.
-    /// Note et « Ranger » partagent des rangées existantes : une rangée de plus ferait défiler la colonne sous l'heure.
-    private func sideColumn(isClosed: Bool, playHeight: CGFloat) -> some View {
-        let height = Self.sideHeight
-        return VStack(spacing: 10) {
+    private func sideColumn(isClosed: Bool) -> some View {
+        VStack(spacing: 10) {
             if !isClosed { Spacer(minLength: 0) }
             HStack(spacing: 10) {
-                tile("chevron.left", label: "Retour à la liste", height: height) { dismiss() }
-                if isClosed {
-                    searchButton(height: height)
-                } else {
-                    tile("backward.end.fill", label: "Morceau précédent", height: height) { go(-1) }
-                    tile("forward.end.fill", label: "Morceau suivant", height: height) { go(1) }
-                }
+                tile("chevron.left", label: "Retour à la liste", height: Self.sideHeight) { dismiss() }
+                searchButton(height: Self.sideHeight)
+                noteButton(side: true)
             }
+            speedStepper(valueWidth: 76)
+            keyStepper(valueWidth: 76)
+            modeButton(height: Self.sideHeight)
             HStack(spacing: 10) {
-                playButton(height: playHeight)
-                noteButton(height: playHeight).frame(width: 56)
-            }
-            speedStepper(height: height)
-            keyStepper(height: height)
-            if !isClosed { sizeStepper(height: height) }
-            HStack(spacing: 10) {
-                modeButton(height: height)
-                fileButton(side: true).frame(width: 56)
-            }
-            HStack(spacing: 10) {
-                if !isClosed { searchButton(height: height) }
                 markButtons(side: true)
+                fileButton(side: true)
             }
             if isClosed { Spacer(minLength: 0) }
         }
     }
 
-    private func speedStepper(height: CGFloat) -> some View {
-        stepper(label: "Vitesse", height: height, minus: { changeSpeed(by: -5) }, plus: { changeSpeed(by: 5) }) {
-            valueLabel(icon: "speedometer", "\(Int(shownSpeed))")
+    private func speedStepper(valueWidth: CGFloat) -> some View {
+        stepper(label: "Vitesse", minus: { changeSpeed(by: -5) }, plus: { changeSpeed(by: 5) }) {
+            valueLabel("\(Int(shownSpeed))", caption: "Vitesse", width: valueWidth)
         }
     }
 
-    private func keyStepper(height: CGFloat) -> some View {
-        stepper(label: "Ton", height: height,
-                // Ramené dans −6…+5 comme dans la feuille Tonalité : +7 et −5, c'est la même tonalité.
+    private func keyStepper(valueWidth: CGFloat) -> some View {
+        stepper(label: "Ton",
+                // Ramené dans −6…+5 comme dans la carte Tonalité : +7 et −5, c'est la même tonalité.
                 minus: { change { $0.transpose = KeyFinder.Analysis.normalized($0.transpose - 1) } },
                 plus: { change { $0.transpose = KeyFinder.Analysis.normalized($0.transpose + 1) } }) {
-            keyValue(height: height)
+            keyValue(width: valueWidth)
         }
     }
 
-    private func sizeStepper(height: CGFloat) -> some View {
-        stepper(label: "Texte", height: height,
-                minus: { change { $0.scale = max(0.6, $0.scale - 0.1) } },
-                plus: { change { $0.scale = min(2, $0.scale + 0.1) } }) {
-            valueLabel(icon: "textformat.size", "\(Int((song.scale * 100).rounded()))%")
-        }
-    }
-
-    /// Moins et plus séparés par la valeur : jamais l'un pour l'autre.
-    private func stepper<Center: View>(label: String, height: CGFloat, minus: @escaping () -> Void, plus: @escaping () -> Void,
+    /// Un seul bloc plein, moins et plus séparés par la valeur : jamais l'un pour l'autre.
+    private func stepper<Center: View>(label: String, minus: @escaping () -> Void, plus: @escaping () -> Void,
                                        @ViewBuilder center: () -> Center) -> some View {
-        HStack(spacing: 10) {
-            tile("minus", label: "\(label) moins", height: height, action: minus)
-            center().frame(minWidth: 44)
-            tile("plus", label: "\(label) plus", height: height, action: plus)
+        HStack(spacing: 0) {
+            tile("minus", label: "\(label) moins", height: Self.barHeight, fill: .clear, action: minus)
+            center()
+            tile("plus", label: "\(label) plus", height: Self.barHeight, fill: .clear, action: plus)
         }
+        .background(Palette.block, in: .rect(cornerRadius: 24))
     }
 
-    private func valueLabel(icon: String, _ value: String) -> some View {
-        VStack(spacing: 2) {
-            Image(systemName: icon).font(.footnote).foregroundStyle(.secondary)
-            Text(value).font(.headline).monospacedDigit().lineLimit(1).fixedSize()
+    private func valueLabel(_ value: String, caption: String, tint: Color = .primary, width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Text(value).font(.title.bold()).foregroundStyle(tint)
+            Text(caption).font(.footnote).foregroundStyle(Color.secondary)
         }
+        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+        .frame(width: width).frame(minHeight: Self.barHeight)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
     }
 
-    /// Normalisé aussi à l'affichage : un ancien réglage à +7 se lit −5, comme dans la feuille.
-    private var transposeText: String {
-        let steps = KeyFinder.Analysis.normalized(song.transpose)
-        return steps > 0 ? "+\(steps)" : "\(steps)"
-    }
-
-    /// La tonalité jouée, d'après les accords du morceau ; la toucher ouvre le choix. Sans accords, le décalage seul.
+    /// La tonalité jouée, d'après les accords du morceau, toujours avec son décalage ; la toucher ouvre le choix.
+    /// Sans accords, le décalage seul.
     @ViewBuilder
-    private func keyValue(height: CGFloat) -> some View {
+    private func keyValue(width: CGFloat) -> some View {
+        let offset = KeyFinder.signed(song.transpose)
         if let key = keys.origin?.transposed(by: song.transpose) {
-            Button { showsKeys = true } label: {
-                VStack(spacing: 0) {
-                    Text(key.shortName).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
-                    Text(transposeText).font(.caption2.bold()).monospacedDigit().foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 4)
-                .frame(minWidth: 52, minHeight: height)
-                .tileBackground()
-                .foregroundStyle(Palette.chord)
-                .contentShape(.rect)
+            Button(action: openKeys) {
+                valueLabel(key.shortName, caption: "Ton \(offset)", tint: Palette.chord, width: width)
             }
-            .accessibilityLabel("Tonalité : \(key.name), \(transposeText == "0" ? "d'origine" : transposeText). Toucher pour choisir")
+            .accessibilityLabel("Tonalité : \(key.name), \(offset == "0" ? "d'origine" : offset). Toucher pour choisir")
         } else {
-            valueLabel(icon: "music.note", transposeText)
+            valueLabel(offset, caption: "Ton", width: width)
         }
     }
 
-    /// Cible entourée, sur la barre comme dans la colonne de paysage : on voit où toucher sans regarder longtemps.
-    private func tile(_ icon: String, label: String, height: CGFloat, tint: Color = .primary, action: @escaping () -> Void) -> some View {
+    /// Le défilement s'arrête : le texte ne doit pas filer pendant qu'on choisit.
+    private func openKeys() {
+        isPlaying = false
+        withAnimation(.easeOut(duration: 0.2)) { showsKeys = true }
+    }
+
+    private func closeKeys() {
+        withAnimation(.easeOut(duration: 0.2)) { showsKeys = false }
+    }
+
+    /// Toucher à côté de la carte la ferme sans rien faire d'autre : ni défilement, ni commande.
+    private var keysBackdrop: some View {
+        Color.clear.contentShape(.rect).onTapGesture(perform: closeKeys)
+    }
+
+    /// Au-dessus de la barre en portrait, contre la colonne en paysage.
+    private func keysCard(isWide: Bool, columns: Int, bottom: CGFloat) -> some View {
+        ZStack(alignment: isWide ? .bottomTrailing : .bottom) {
+            keysBackdrop
+                .accessibilityLabel("Fermer")
+                .accessibilityAddTraits(.isButton)
+            KeyChooserView(song: song, analysis: keys, columns: columns, onChange: change, onClose: closeKeys)
+                .frame(maxWidth: isPad || isWide ? 560 : .infinity)
+                .padding(.horizontal, 12).padding(.bottom, bottom)
+                // Lue avant « Fermer ».
+                .accessibilitySortPriority(1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, closeKeys)
+        .transition(.opacity)
+    }
+
+    /// Bloc plein, sur la barre comme dans la colonne de paysage : on voit où toucher sans regarder longtemps.
+    private func tile(_ icon: String, label: String, height: CGFloat, tint: Color = .primary, fill: Color = Palette.block,
+                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.title3.bold())
+                .font(.title2.bold())
                 .frame(maxWidth: .infinity, minHeight: height)
-                .tileBackground()
+                .background(fill, in: .rect(cornerRadius: 22))
                 .contentShape(.rect)
         }
         .accessibilityLabel(label)
@@ -418,10 +448,9 @@ struct PlayerView: View {
         .disabled(isLoading)
     }
 
-    private func noteButton(height: CGFloat) -> some View {
+    private func noteButton(side: Bool) -> some View {
         let hasNote = !(song.note ?? "").isEmpty
-        return tile("square.and.pencil", label: hasNote ? "Modifier la note" : "Ajouter une note", height: height,
-                    tint: hasNote ? Palette.chord : .primary) {
+        return markButton("square.and.pencil", isOn: hasNote, label: hasNote ? "Modifier la note" : "Ajouter une note", side: side) {
             controlsActivity += 1
             editsNote = true
         }
@@ -437,18 +466,6 @@ struct PlayerView: View {
         } else {
             iconButton(icon, label: label, tint: tint, action: action)
         }
-    }
-
-    private func playButton(height: CGFloat) -> some View {
-        Button { isPlaying.toggle() } label: {
-            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                .font(.title.bold())
-                .frame(maxWidth: .infinity, minHeight: height)
-                .background(Palette.button, in: .rect(cornerRadius: 22))
-                .foregroundStyle(.black)
-                .contentShape(.rect)
-        }
-        .accessibilityLabel(isPlaying ? "Pause" : "Lecture")
     }
 
     /// Chaque affichage a sa vitesse ; tant qu'elle n'est pas réglée, 70 % du complet en paroles seules, la même en accords seuls.
@@ -477,10 +494,11 @@ struct PlayerView: View {
             Text(mode.label)
                 .font(.headline.bold())
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: height)
-                .background(Palette.section, in: .rect(cornerRadius: 20))
-                .foregroundStyle(.black)
+                .background(Palette.block, in: .rect(cornerRadius: 22))
+                .foregroundStyle(Palette.section)
                 .contentShape(.rect)
         }
         .accessibilityLabel(modeDescription)
@@ -537,9 +555,10 @@ struct PlayerView: View {
         controlsActivity += 1
     }
 
-    /// Commandes cachées : le premier toucher les rappelle, le suivant met en pause ou relance.
+    /// Seul moyen de lancer et d'arrêter : un toucher arrête toujours, et ramène du même coup les commandes masquées.
     private func textTapped() {
-        if controlsHidden { showControls() } else { isPlaying.toggle() }
+        isPlaying.toggle()
+        showControls()
     }
 
     private func change(_ edit: (inout Song) -> Void) {
@@ -548,55 +567,37 @@ struct PlayerView: View {
         library.update(song)
     }
 
-    /// Passe au morceau voisin de la playlist et le charge s'il ne l'est pas encore.
-    /// Un morceau illisible (tab interactive, réseau) est sauté pour ne jamais rester bloqué.
-    private func go(_ step: Int) {
-        guard !isLoading else { return }
-        leaveSong()
-        Task {
-            isLoading = true
-            defer { isLoading = false }
-            var current = song
-            // Sur une suggestion hors de la playlist : Suivant part du morceau quitté, Précédent revient sur lui.
-            if let anchor, !isInPlaylist(song) {
-                current = step > 0 ? anchor : library.neighbour(of: anchor, step: 1, in: playlist) ?? anchor
-            }
-            for _ in 0..<4 {
-                guard let next = library.neighbour(of: current, step: step, in: playlist) else { return }
-                if let ready = await loaded(next) {
-                    song = ready
-                    return
-                }
-                current = next
-            }
-            // Pas d'attente ici : tant que le chargement tourne, le message resterait caché derrière.
-            flash("Morceaux indisponibles. Essaie en Wi-Fi.", seconds: 2.5)
-        }
+    /// La suite du concert, dans l'ordre du programme ; vide hors d'un concert et après son dernier morceau.
+    private var concertRest: ArraySlice<Song> {
+        guard let playlist, concerts.concert(forPlaylistName: playlist.name) != nil else { return [] }
+        let list = library.songs(in: playlist)
+        guard let index = list.firstIndex(where: { $0.url == song.url }) ?? list.firstIndex(where: { $0.url == Self.lastInProgram[playlist.name] }) else { return [] }
+        return list[(index + 1)...]
     }
 
-    /// Ouvre une suggestion ; la playlist ne change pas. Le morceau en cours n'est quitté qu'une fois la suggestion chargée.
+    /// Ouvre une ligne de « À jouer ensuite » ; la playlist ne change pas. Le morceau en cours n'est quitté qu'une fois le suivant chargé.
     private func openSuggested(_ url: String) {
-        guard !isLoading, let next = library.songs.first(where: { $0.url == url }) else { return }
+        guard !isLoading, let chosen = library.songs.first(where: { $0.url == url }) else { return }
+        // Suite du concert : un morceau illisible (tab interactive, réseau) est sauté pour ne jamais rester bloqué.
+        let candidates = concertRest.first?.url == url ? Array(concertRest.prefix(4)) : [chosen]
         Task {
             isLoading = true
             defer { isLoading = false }
-            guard let ready = await loaded(next) else {
-                flash("Morceau indisponible. Essaie en Wi-Fi.", seconds: 2.5)
+            for next in candidates {
+                guard let ready = await loaded(next) else { continue }
+                leaveSong()
+                song = ready
+                if next.url != url { flash("« \(chosen.title) » indisponible, sauté", seconds: 2.5) }
                 return
             }
-            if isInPlaylist(song) { anchor = song }
-            leaveSong()
-            song = ready
+            flash("Morceau indisponible. Essaie en Wi-Fi.", seconds: 2.5)
         }
-    }
-
-    private func isInPlaylist(_ song: Song) -> Bool {
-        library.songs(in: playlist).contains { $0.url == song.url }
     }
 
     /// Changer de morceau repart du début, en affichage complet.
     private func leaveSong() {
         isPlaying = false
+        showsKeys = false
         mode = .full
         resume = false
     }
@@ -613,6 +614,7 @@ struct PlayerView: View {
     /// Les plus proches sans ambiance sont notés ensuite pour les morceaux suivants, sans refaire la liste affichée.
     private func suggestNext() async {
         let current = song
+        if let playlist, library.songs(in: playlist).contains(where: { $0.url == current.url }) { Self.lastInProgram[playlist.name] = current.url }
         let playedAfter = transitions.next(after: current.url)
         let songs = Dictionary(library.songs.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         func candidate(_ song: Song) -> SuggestionCandidate {
@@ -623,7 +625,9 @@ struct PlayerView: View {
         func refresh() -> [SuggestionCandidate] {
             let all = library.songs.map(candidate)
             let found = SuggestionEngine.suggestions(for: candidate(current), among: all, playedAfter: playedAfter)
-            upNext = (current.url, found.compactMap { suggestion in
+            // En concert, le morceau suivant du programme d'abord ; il ne revient pas parmi les suggestions.
+            let next = concertRest.prefix(1).map { Suggestion(url: $0.url, reason: "Suite du concert") }
+            upNext = (current.url, (next + found.filter { $0.url != next.first?.url }).compactMap { suggestion in
                 songs[suggestion.url].map { UpNextRow(url: $0.url, title: $0.title, artist: $0.artist,
                                                       reason: suggestion.reason, isReady: $0.isReady) }
             })
@@ -644,13 +648,12 @@ struct PlayerView: View {
     }
 }
 
-private extension View {
-    /// Fond des cibles entourées, sur la barre du bas comme dans la colonne de paysage.
-    func tileBackground() -> some View {
-        background(Palette.background, in: .rect(cornerRadius: 17))
-            .overlay(RoundedRectangle(cornerRadius: 17).stroke(.white.opacity(0.35), lineWidth: 1))
-    }
+extension Palette {
+    /// Blocs de la barre du lecteur et tuiles de la carte Tonalité, un ton au-dessus du panneau : pas besoin de contour.
+    static let block = Color(red: 0.165, green: 0.173, blue: 0.192)
+}
 
+private extension View {
     /// iPad en fenêtre (iPadOS 26) : fermer, réduire et disposer prennent le coin haut gauche, que la zone sûre ne contourne pas.
     @MainActor @ViewBuilder func clearOfWindowControls() -> some View {
         if #available(iOS 26, *), isPad {
@@ -1073,12 +1076,17 @@ struct SheetView: UIViewRepresentable {
         }
 
         func setPlaying(_ playing: Bool) {
-            // En plein défilement, toucher le bas de l'écran met en pause ou rappelle les commandes, jamais une suggestion.
+            // En plein défilement, toucher le bas de l'écran arrête, jamais n'ouvre une suggestion.
             footer.view.isUserInteractionEnabled = !playing
             noteHost.view.isUserInteractionEnabled = !playing
+            // VoiceOver : le toucher vise le centre du texte et peut tomber sur un accord ; cette action lance ou arrête toujours.
+            label.accessibilityCustomActions = [UIAccessibilityCustomAction(name: playing ? "Arrêter" : "Faire défiler") { [weak self] _ in
+                self?.onTap()
+                return true
+            }]
             if playing, link == nil {
                 accumulated = 0
-                // En fin de morceau, « Défiler » repart du début.
+                // En fin de morceau, relancer repart du début.
                 if let scroll, scroll.contentOffset.y >= autoEnd(scroll) - 1 {
                     scroll.contentOffset.y = 0
                 }
